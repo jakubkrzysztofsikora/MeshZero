@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // How other apps reach the radio, over Wi-Fi or Bluetooth: its settings page,
 // and the page that shows the code a phone has to type to pair.
+#include <algorithm>
+
 #include "ui/app.h"
 
 namespace mz {
@@ -41,8 +43,8 @@ public:
             row("Status", mesh.network_conn > 0 ? std::to_string(mesh.network_conn) + " connected" : "nothing connected",
                 false);
         } else if (mode == Mesh::kAppBluetooth) {
-            pairing_row_ = static_cast<int>(items.size());
-            row("Pairing", mesh.bluetooth_pin == 0 ? "no PIN" : "code on this screen", true);
+            if (mesh.network_available) pairing_row_ = static_cast<int>(items.size());
+            row("Pairing", mesh.bluetooth_pin == 0 ? "no PIN" : "code on this screen", mesh.network_available);
             row("Name", mesh.bluetooth_name.empty() ? "-" : mesh.bluetooth_name, false);
             std::string status = mesh.bluetooth_why.empty() ? "starting" : "not working";
             if (mesh.bluetooth_conn > 0) {
@@ -69,6 +71,12 @@ public:
         if (list_->handle_key(key)) return true;
         const int i = list_->selected();
         if (key.is_char('?')) {
+            if (!mesh.network_available) {
+                app.push(make_text_view(app, "App connection",
+                    "This package uses a protected local socket. For remote TCP clients, use an SSH tunnel. "
+                    "Bluetooth requires the code shown on this device when pairing."));
+                return true;
+            }
             std::string text =
                 "How other apps use this radio. Only one way is on at a time.\n\n"
                 "Wi-Fi: for MeshMonitor, the meshtastic command or a phone app on your network, through port 4403 at "
@@ -96,12 +104,23 @@ public:
         App* a  = &app;
         if (i == 0) {
             const bool bt = mesh.bluetooth >= 0;
-            std::vector<std::string> options = {"Off", "Wi-Fi"};
-            if (bt) options.push_back("Bluetooth (early access)");
-            app.push(make_picker(app, "App connection", options, mesh.app_connection(), [m, a, bt](int choice) {
-                if (choice < 0 || choice > (bt ? 2 : 1)) return;
-                m->set_app_connection(choice);
-                if (choice == Mesh::kAppBluetooth) a->toast("Look for this device in the Meshtastic phone app");
+            std::vector<std::string> options = {"Off"};
+            std::vector<int> modes = {Mesh::kAppOff};
+            if (mesh.network_available) {
+                options.push_back("Wi-Fi");
+                modes.push_back(Mesh::kAppWifi);
+            }
+            if (bt) {
+                options.push_back("Bluetooth (early access)");
+                modes.push_back(Mesh::kAppBluetooth);
+            }
+            const auto current = std::find(modes.begin(), modes.end(), mesh.app_connection());
+            const int selected = current == modes.end() ? 0 : static_cast<int>(current - modes.begin());
+            app.push(make_picker(app, "App connection", options, selected, [m, a, modes](int choice) {
+                if (choice < 0 || static_cast<size_t>(choice) >= modes.size()) return;
+                const int mode = modes[choice];
+                m->set_app_connection(mode);
+                if (mode == Mesh::kAppBluetooth) a->toast("Look for this device in the Meshtastic phone app");
             }));
         } else if (i == forget_row_) {
             app.push(make_confirm(app, "Forget paired phones",

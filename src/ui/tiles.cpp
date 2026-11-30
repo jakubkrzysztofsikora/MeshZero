@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <fstream>
 #include <list>
 #include <mutex>
@@ -55,6 +56,8 @@ constexpr uint64_t kRetryMs    = 60000;  // before a tile that failed is asked f
 constexpr uint64_t kAbsentMs   = 600000; // the same for one the server says it does not have
 constexpr uint64_t kBackoffMs  = 5000;   // pause after a run that brought nothing
 constexpr size_t kTileBytesMax = 2 * 1024 * 1024;
+constexpr uintmax_t kCacheBytesMax = 128 * 1024 * 1024;
+constexpr size_t kCacheFilesMax = 4096;
 
 uint64_t key_of(int layer, int z, int x, int y)
 {
@@ -90,6 +93,15 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out)
 
 bool decode_png(const std::vector<uint8_t>& png, std::vector<uint16_t>& px)
 {
+    // Check the first chunk before LVGL allocates a pixel buffer.
+    if (png.size() < 33 || memcmp(png.data() + 12, "IHDR", 4) != 0) return false;
+    const auto read_be32 = [&png](size_t offset) {
+        uint32_t value = 0;
+        for (size_t i = 0; i < 4; ++i) value = (value << 8) | png[offset + i];
+        return value;
+    };
+    if (read_be32(8) != 13 || read_be32(16) != kTilePx || read_be32(20) != kTilePx) return false;
+
     // LVGL's copy of the decoder gives back one of its draw buffers, holding
     // red, green, blue and alpha bytes, where the original gives bare pixels.
     unsigned char* out = nullptr;
@@ -172,7 +184,7 @@ bool decode(const std::vector<uint8_t>& file, std::vector<uint16_t>& px)
 
 std::mutex g_mutex;
 bool g_loaded    = false;
-bool g_downloads = true;
+bool g_downloads = false;
 int g_layer      = -1;
 
 std::string settings_file()
@@ -226,6 +238,8 @@ enum class Got { Tile, Refused, Nothing };
 
 Got what_came(const std::string& path)
 {
+    std::error_code error;
+    if (std::filesystem::file_size(path, error) > kTileBytesMax || error) return Got::Nothing;
     uint8_t head[8] = {};
     FILE* f         = fopen(path.c_str(), "rb");
     if (!f) return Got::Nothing;
@@ -233,6 +247,55 @@ Got what_came(const std::string& path)
     fclose(f);
     if (n == 0) return Got::Nothing;
     return is_png(head, n) || is_jpeg(head, n) ? Got::Tile : Got::Refused;
+}
+
+// Reclaim the oldest files after a successful batch. Only managed map layers
+// and their known file extensions are considered.
+void trim_cache()
+{
+    namespace fs = std::filesystem;
+    struct Entry {
+        fs::file_time_type written;
+        fs::path path;
+        uintmax_t size;
+    };
+    std::vector<Entry> entries;
+    uintmax_t bytes = 0;
+    for (const Layer& layer : kLayers) {
+        std::error_code error;
+        const fs::path root = fs::path(dir()) / layer.id;
+        if (fs::symlink_status(root, error).type() != fs::file_type::directory) continue;
+        fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, error), end;
+        while (!error && it != end) {
+            if (it.depth() == 2) {
+                it.disable_recursion_pending();
+                std::error_code file_error;
+                if (it->path().extension() == layer.ext &&
+                    it->symlink_status(file_error).type() == fs::file_type::regular) {
+                    const auto size = it->file_size(file_error);
+                    if (!file_error) {
+                        const auto written = it->last_write_time(file_error);
+                        if (!file_error) {
+                            entries.push_back({written, it->path(), size});
+                            bytes += size;
+                        }
+                    }
+                }
+            }
+            it.increment(error);
+        }
+    }
+    if (bytes <= kCacheBytesMax && entries.size() <= kCacheFilesMax) return;
+    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.written < b.written; });
+    size_t count = entries.size();
+    for (const Entry& entry : entries) {
+        if (bytes <= kCacheBytesMax && count <= kCacheFilesMax) break;
+        std::error_code error;
+        if (fs::remove(entry.path, error) || !error) {
+            bytes -= entry.size;
+            --count;
+        }
+    }
 }
 
 // Runs curl with the arguments as they are, no shell in between, and waits.
@@ -273,7 +336,9 @@ void worker()
         // The servers ask for a name that says which program this is.
         // Without -f: what a server says in place of a tile it does not have is
         // kept long enough to tell that apart from not reaching it.
-        std::vector<std::string> args = {"curl", "-sSL", "--connect-timeout", "10", "--max-time", "40", "-A",
+        std::vector<std::string> args = {"curl", "-q", "-sSL", "--proto", "=https", "--proto-redir", "=https",
+                                         "--connect-timeout", "10", "--max-time", "40",
+                                         "--max-filesize", std::to_string(kTileBytesMax), "-A",
                                          "MeshZero/" MESHZERO_VERSION " (+https://github.com/s0liton/MeshZero)"};
         std::vector<std::string> paths;
         for (const Request& r : batch) {
@@ -308,6 +373,7 @@ void worker()
                 }
             }
         }
+        if (got > 0) trim_cache();
         g_failing = answered == 0;
         ++g_revision;  // also when nothing came: what is shown about it changes
         if (answered == 0) {

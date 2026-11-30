@@ -26,7 +26,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -47,6 +49,9 @@ constexpr uint64_t kCacheFreshMs    = 20000;
 constexpr uint64_t kSyncTimeoutMs   = 20000;
 constexpr uint64_t kHeartbeatMs     = 60000;
 constexpr uint64_t kReconnectMs     = 1000;
+constexpr size_t kMaxClients        = 32;
+constexpr size_t kMaxUpstreamBacklog = 256 * 1024;
+constexpr size_t kReadBudget         = 64 * 1024;
 constexpr size_t kMaxClientBacklog  = 4 * 1024 * 1024;
 constexpr size_t kMaxBleBacklog     = 4096;  // messages waiting for a phone to read them
 
@@ -326,23 +331,31 @@ void clear_history(const std::string& which)
 
 class Proxy {
 public:
-    Proxy(std::string upstream_host, uint16_t upstream_port, std::string bind_addr, uint16_t listen_port)
+    ~Proxy()
+    {
+        if (socket_lock_fd_ >= 0) close(socket_lock_fd_);
+    }
+
+    Proxy(std::string upstream_host, uint16_t upstream_port, std::string bind_addr, uint16_t listen_port,
+          std::string socket_path)
         : upstream_host_(std::move(upstream_host)),
           upstream_port_(upstream_port),
           bind_addr_(std::move(bind_addr)),
           listen_port_(listen_port),
+          socket_path_(std::move(socket_path)),
           rng_(std::random_device{}())
     {
     }
 
     bool start_listening();
     int listen_on(const std::string& bind_addr);
+    bool listen_local();
     void run();
-    void set_network_access(bool on) { net_access_ = on; }
+    void set_network_access(bool on) { net_access_ = socket_path_.empty() && on; }
     void load_bluetooth()
     {
         bt_enabled_ = read_flag(bluetooth_path(), false) && !net_access_;
-        bt_pin_     = read_flag(bluetooth_pin_path(), true);
+        bt_pin_     = !socket_path_.empty() || read_flag(bluetooth_pin_path(), true);
         bt_name_    = read_line(bluetooth_name_path());
     }
     // Makes this process start and stop the radio daemon itself.
@@ -377,7 +390,7 @@ private:
     void watch_radio(bool asked);
     void watch_bluetooth();
     std::string bluetooth_name();
-    Client& ble_client(const std::string& device);
+    Client* ble_client(const std::string& device);
     void send_control_line(Client& c, const std::string& setting);
     void tell_control_clients();
     void watch_apps();
@@ -393,6 +406,8 @@ private:
     uint16_t upstream_port_;
     std::string bind_addr_;
     uint16_t listen_port_;
+    std::string socket_path_;
+    int socket_lock_fd_ = -1;
 
     std::vector<int> listen_fds_;
     bool net_access_ = false;  // listen on bind_addr_ instead of loopback only
@@ -478,8 +493,54 @@ int Proxy::listen_on(const std::string& bind_addr)
 }
 
 // This device can always connect. Other devices can once network access is on.
+bool Proxy::listen_local()
+{
+    sockaddr_un addr{};
+    if (socket_path_.size() >= sizeof(addr.sun_path)) {
+        logf("local API socket path is too long");
+        return false;
+    }
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, socket_path_.c_str(), socket_path_.size() + 1);
+    if (socket_lock_fd_ < 0) {
+        const std::string lock_path = socket_path_ + ".lock";
+        const int lock = open(lock_path.c_str(), O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_RDWR, 0600);
+        if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) {
+            logf("cannot lock local API socket %s: %s", addr.sun_path, strerror(errno));
+            if (lock >= 0) close(lock);
+            return false;
+        }
+        socket_lock_fd_ = lock;
+    }
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+
+    // The service owns the runtime directory and it is never group-writable.
+    // A stale socket can remain after a process crash.
+    struct stat st {};
+    if (lstat(addr.sun_path, &st) == 0 && (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid() ||
+                                          unlink(addr.sun_path) < 0)) {
+        close(fd);
+        return false;
+    }
+    if (bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+        logf("cannot bind local API socket %s: %s", addr.sun_path, strerror(errno));
+        close(fd);
+        return false;
+    }
+    if (chmod(addr.sun_path, 0660) < 0 || listen(fd, 16) < 0) {
+        logf("cannot enable local API socket %s: %s", addr.sun_path, strerror(errno));
+        close(fd);
+        unlink(addr.sun_path);
+        return false;
+    }
+    listen_fds_.push_back(fd);
+    return true;
+}
+
 bool Proxy::start_listening()
 {
+    if (!socket_path_.empty()) return listen_local();
     for (int fd : listen_fds_) close(fd);
     listen_fds_.clear();
     const bool everywhere = net_access_ && bind_addr_ == "0.0.0.0";
@@ -536,7 +597,12 @@ void Proxy::upstream_close(const char* why)
 void Proxy::upstream_send(const std::string& payload)
 {
     if (upstream_fd_ < 0 || upstream_connecting_) return;
-    upstream_out_ += frame_wrap(payload);
+    const std::string frame = frame_wrap(payload);
+    if (frame.size() > kMaxUpstreamBacklog - upstream_out_.size()) {
+        upstream_close("outbound queue full");
+        return;
+    }
+    upstream_out_ += frame;
     upstream_flush();
 }
 
@@ -650,8 +716,7 @@ void Proxy::on_from_radio(const std::string& payload)
 {
     meshtastic_FromRadio msg = meshtastic_FromRadio_init_zero;
     if (!pb_decode_msg(meshtastic_FromRadio_fields, payload, msg)) {
-        if (g_verbose) logf("undecodable frame from radio (%zu bytes), forwarding", payload.size());
-        broadcast(payload);
+        if (g_verbose) logf("discarding undecodable radio frame (%zu bytes)", payload.size());
         return;
     }
 
@@ -686,6 +751,8 @@ void Proxy::on_from_radio(const std::string& payload)
             record_incoming(msg.packet);
             broadcast(payload);
             return;
+        case meshtastic_FromRadio_xmodemPacket_tag:
+            return;
         case meshtastic_FromRadio_rebooted_tag:
             broadcast(payload);
             resync_at_ms_ = now_ms() + 500;
@@ -699,9 +766,10 @@ void Proxy::on_from_radio(const std::string& payload)
 void Proxy::upstream_read()
 {
     uint8_t buf[4096];
-    while (upstream_fd_ >= 0) {
+    for (size_t read = 0; upstream_fd_ >= 0 && read < kReadBudget;) {
         const ssize_t n = recv(upstream_fd_, buf, sizeof(buf), 0);
         if (n > 0) {
+            read += static_cast<size_t>(n);
             upstream_parser_.feed(buf, static_cast<size_t>(n), [this](const std::string& p) { on_from_radio(p); });
         } else if (n == 0) {
             upstream_close("closed by radio");
@@ -719,24 +787,37 @@ void Proxy::upstream_read()
 
 void Proxy::accept_client(int listen_fd)
 {
-    while (true) {
-        sockaddr_in addr{};
+    for (size_t accepted = 0; accepted < kMaxClients; ++accepted) {
+        sockaddr_storage addr{};
         socklen_t len = sizeof(addr);
         const int fd  = accept(listen_fd, reinterpret_cast<sockaddr*>(&addr), &len);
         if (fd < 0) return;
+        if (clients_.size() >= kMaxClients) {
+            close(fd);
+            return;
+        }
         set_nonblock(fd);
-        int one = 1;
-        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
         auto c = std::make_unique<Client>();
-        c->fd  = fd;
-        char ip[32] = {};
-        inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
-        c->peer      = std::string(ip) + ":" + std::to_string(ntohs(addr.sin_port));
-        sockaddr_in own{};
-        socklen_t own_len = sizeof(own);
-        getsockname(fd, reinterpret_cast<sockaddr*>(&own), &own_len);
-        c->local = ntohl(own.sin_addr.s_addr) == INADDR_LOOPBACK && (ntohl(addr.sin_addr.s_addr) >> 24) == 127;
+        c->fd = fd;
+        if (!socket_path_.empty()) {
+            // File permissions authenticate access to the packaged control socket.
+            c->local = true;
+            c->peer = "local Unix socket";
+        } else {
+            const auto& ip_addr = reinterpret_cast<const sockaddr_in&>(addr);
+            int one = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+            char ip[INET_ADDRSTRLEN] = {};
+            inet_ntop(AF_INET, &ip_addr.sin_addr, ip, sizeof(ip));
+            c->peer = std::string(ip) + ":" + std::to_string(ntohs(ip_addr.sin_port));
+            // Explicit development TCP mode preserves the local simulator API.
+            sockaddr_in own{};
+            socklen_t own_len = sizeof(own);
+            getsockname(fd, reinterpret_cast<sockaddr*>(&own), &own_len);
+            c->local = ntohl(own.sin_addr.s_addr) == INADDR_LOOPBACK &&
+                       (ntohl(ip_addr.sin_addr.s_addr) >> 24) == 127;
+        }
         c->connected = now_ms();
         logf("client connected: %s", c->peer.c_str());
         const bool radio_down = upstream_fd_ < 0 || upstream_connecting_;
@@ -865,10 +946,7 @@ static bool admin_is_mutation(pb_size_t tag)
 void Proxy::on_to_radio(Client& c, const std::string& payload)
 {
     meshtastic_ToRadio msg = meshtastic_ToRadio_init_zero;
-    if (!pb_decode_msg(meshtastic_ToRadio_fields, payload, msg)) {
-        upstream_send(payload);
-        return;
-    }
+    if (payload.size() > kMaxFramePayload || !pb_decode_msg(meshtastic_ToRadio_fields, payload, msg)) return;
     switch (msg.which_payload_variant) {
         case meshtastic_ToRadio_want_config_id_tag:
             c.want_config = true;
@@ -885,12 +963,12 @@ void Proxy::on_to_radio(Client& c, const std::string& payload)
         case meshtastic_ToRadio_heartbeat_tag:
             // The radio answers a heartbeat with its queue status, which some
             // clients use to tell that the link is alive.
-            upstream_send(payload);
+            upstream_send(pb_encode_msg(meshtastic_ToRadio_fields, msg));
             return;
         case meshtastic_ToRadio_packet_tag: {
             meshtastic_MeshPacket& p = msg.packet;
             if (p.which_payload_variant != meshtastic_MeshPacket_decoded_tag) {
-                upstream_send(payload);
+                upstream_send(pb_encode_msg(meshtastic_ToRadio_fields, msg));
                 return;
             }
             if (p.to == 0 && p.decoded.portnum == meshtastic_PortNum_PRIVATE_APP) {
@@ -900,13 +978,11 @@ void Proxy::on_to_radio(Client& c, const std::string& payload)
                     return;
                 }
             }
-            bool reencode = false;
             if (p.id == 0) {
                 // Give every packet an id so acknowledgements can be matched.
                 do {
                     p.id = static_cast<uint32_t>(rng_());
                 } while (p.id == 0);
-                reencode = true;
             }
             if (p.decoded.portnum == meshtastic_PortNum_ADMIN_APP && (p.to == 0 || p.to == cache_.my_num)) {
                 meshtastic_AdminMessage admin = meshtastic_AdminMessage_init_zero;
@@ -915,7 +991,9 @@ void Proxy::on_to_radio(Client& c, const std::string& payload)
                     resync_at_ms_ = now_ms() + 1500;
                 }
             }
-            upstream_send(reencode ? pb_encode_msg(meshtastic_ToRadio_fields, msg) : payload);
+            // Forward only the schema we validated. The radio can have newer
+            // fields that this proxy would otherwise forward without seeing.
+            upstream_send(pb_encode_msg(meshtastic_ToRadio_fields, msg));
             if (p.decoded.portnum == meshtastic_PortNum_TEXT_MESSAGE_APP) {
                 record_outgoing(p);
                 // Show the message to the other connected clients too; the
@@ -930,8 +1008,11 @@ void Proxy::on_to_radio(Client& c, const std::string& payload)
             }
             return;
         }
+        case meshtastic_ToRadio_mqttClientProxyMessage_tag:
+            upstream_send(pb_encode_msg(meshtastic_ToRadio_fields, msg));
+            return;
         default:
-            upstream_send(payload);
+            // File transfers and future variants are outside this bridge's API.
             return;
     }
 }
@@ -1090,7 +1171,8 @@ void Proxy::send_control(Client& c)
 {
     // bt: -1 where this build cannot do Bluetooth. btok: phones can find it now.
     for (const std::string& setting :
-         {std::string("net=") + (net_access_ ? "1" : "0"), std::string("bg=") + (background_ ? "1" : "0"),
+         {std::string("net=") + (net_access_ ? "1" : "0"),
+          std::string("netavailable=") + (socket_path_.empty() ? "1" : "0"), std::string("bg=") + (background_ ? "1" : "0"),
           std::string("bgask=") + (exists(background_ask_path()) ? "1" : "0"),
           std::string("bt=") + (!Ble::supported() ? "-1" : bt_enabled_ ? "1" : "0"),
           std::string("btpin=") + (bt_pin_ ? "1" : "0"), "btname=" + bt_name_,
@@ -1170,11 +1252,12 @@ std::string Proxy::bluetooth_name()
     return short_name + tail;
 }
 
-Client& Proxy::ble_client(const std::string& device)
+Client* Proxy::ble_client(const std::string& device)
 {
     for (auto& c : clients_) {
-        if (c->ble == device && !c->closing) return *c;
+        if (c->ble == device && !c->closing) return c.get();
     }
+    if (device.empty() || clients_.size() >= kMaxClients) return nullptr;
     auto c       = std::make_unique<Client>();
     c->ble       = device;
     // ".../dev_AA_BB_CC_DD_EE_FF" names the phone by its address.
@@ -1186,7 +1269,7 @@ Client& Proxy::ble_client(const std::string& device)
     clients_.push_back(std::move(c));
     apps_dirty_ = true;
     if (radio_down) watch_radio(true);
-    return *clients_.back();
+    return clients_.back().get();
 }
 
 // Offers the service while Bluetooth is switched on, and starts it over when
@@ -1214,13 +1297,13 @@ void Proxy::watch_bluetooth()
     if (want && !ble_.running() && now_ms() >= bt_retry_ms_) {
         Ble::Handlers h;
         h.on_write = [this](const std::string& device, const std::string& payload) {
-            on_to_radio(ble_client(device), payload);
+            if (Client* c = ble_client(device)) on_to_radio(*c, payload);
         };
         h.on_read = [this](const std::string& device) {
-            Client& c = ble_client(device);
-            if (c.ble_out.empty()) return std::string();
-            std::string next = std::move(c.ble_out.front());
-            c.ble_out.pop_front();
+            Client* c = ble_client(device);
+            if (!c || c->ble_out.empty()) return std::string();
+            std::string next = std::move(c->ble_out.front());
+            c->ble_out.pop_front();
             return next;
         };
         h.on_disconnect = [this](const std::string& device) {
@@ -1265,6 +1348,10 @@ void Proxy::on_control(Client& c, const std::string& request)
     }
     if (request == "net=1" || request == "net=0") {
         const bool on = request == "net=1";
+        if (on && !socket_path_.empty()) {
+            send_control(c);
+            return;
+        }
         // Other apps come in over the network or over Bluetooth, not both.
         if (on && bt_enabled_) {
             write_flag(bluetooth_path(), false);
@@ -1290,6 +1377,10 @@ void Proxy::on_control(Client& c, const std::string& request)
         apps_dirty_ = true;
         const bool on = request.back() == '1';
         const bool pin = request[2] == 'p';
+        if (pin && !on && !socket_path_.empty()) {
+            send_control(c);
+            return;
+        }
         const std::string path = pin ? bluetooth_pin_path() : bluetooth_path();
         if (!write_flag(path, on)) logf("cannot save %s: %s", path.c_str(), strerror(errno));
         (pin ? bt_pin_ : bt_enabled_) = on;
@@ -1316,7 +1407,7 @@ void Proxy::on_control(Client& c, const std::string& request)
 
 void Proxy::apply_network_access(bool on)
 {
-    if (on == net_access_) return;
+    if (!socket_path_.empty() || on == net_access_) return;
     net_access_ = on;
     logf("network access %s", on ? "on" : "off");
     if (!start_listening()) {
@@ -1333,9 +1424,10 @@ void Proxy::apply_network_access(bool on)
 void Proxy::client_read(Client& c)
 {
     uint8_t buf[2048];
-    while (c.fd >= 0 && !c.closing) {
+    for (size_t read = 0; c.fd >= 0 && !c.closing && read < kReadBudget;) {
         const ssize_t n = recv(c.fd, buf, sizeof(buf), 0);
         if (n > 0) {
+            read += static_cast<size_t>(n);
             c.parser.feed(buf, static_cast<size_t>(n), [this, &c](const std::string& p) { on_to_radio(c, p); });
         } else if (n == 0) {
             c.closing = true;
@@ -1427,7 +1519,7 @@ void Proxy::run()
             // 'meshzerod bluetooth on|off' does the same for Bluetooth.
             // With both switched on, as only editing the files can do, the network stays.
             bt_enabled_ = read_flag(bluetooth_path(), false) && !net_access_;
-            bt_pin_     = read_flag(bluetooth_pin_path(), true);
+            bt_pin_     = !socket_path_.empty() || read_flag(bluetooth_pin_path(), true);
             watch_bluetooth();
         }
         watch_apps();
@@ -1537,6 +1629,7 @@ void Proxy::run()
     ble_.stop();
     if (upstream_fd_ >= 0) close(upstream_fd_);
     for (int fd : listen_fds_) close(fd);
+    if (!socket_path_.empty()) unlink(socket_path_.c_str());
 }
 
 void on_signal(int)
@@ -1548,7 +1641,7 @@ void usage()
 {
     fprintf(stderr,
             "meshzerod - API multiplexer and hardware helper for MeshZero\n\n"
-            "  meshzerod [serve] [--listen ADDR] [--port N] [--radio-host H] [--radio-port N] [--radio CMD] [-v]\n"
+            "  meshzerod [serve] [--socket PATH | --listen ADDR --port N] [--radio-host H] [--radio-port N] [--radio CMD] [-v]\n"
             "                                  --radio CMD: also run the radio daemon while the cap is attached\n"
             "  meshzerod network on|off|status let other devices on the network use the API\n"
             "  meshzerod hw on|off|status      control power and antenna switch of the LoRa cap\n"
@@ -1571,6 +1664,8 @@ int main(int argc, char** argv)
     std::string radio_host = env_or("MESHZERO_RADIO_HOST", "127.0.0.1");
     int radio_port         = atoi(env_or("MESHZERO_RADIO_PORT", "4404"));
     std::string radio_cmd;
+    std::string socket_path;
+    bool tcp_requested = false;
 
     int i = 1;
     if (i < argc && argv[i][0] != '-') {
@@ -1651,8 +1746,13 @@ int main(int argc, char** argv)
     for (; i < argc; ++i) {
         const std::string a = argv[i];
         const auto next     = [&]() -> const char* { return i + 1 < argc ? argv[++i] : ""; };
-        if (a == "--listen") {
+        if (a == "--socket") {
+            socket_path = next();
+            if (socket_path.empty()) return 2;
+        } else if (a == "--listen") {
             bind_addr = next();
+            if (bind_addr.empty()) return 2;
+            tcp_requested = true;
         } else if (a == "--port") {
             listen_port = atoi(next());
         } else if (a == "--radio-host") {
@@ -1669,15 +1769,21 @@ int main(int argc, char** argv)
         }
     }
 
+    if (!tcp_requested && socket_path.empty()) socket_path = "/run/meshzero/api.sock";
+
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stderr, nullptr, _IOLBF, 0);
 
-    mkdir(history_dir().c_str(), 0755);
+    mkdir(history_dir().c_str(), 0750);
+    if (!history_secure()) {
+        logf("cannot secure existing message history");
+        return 1;
+    }
     migrate_background();
 
-    Proxy proxy(radio_host, static_cast<uint16_t>(radio_port), bind_addr, static_cast<uint16_t>(listen_port));
+    Proxy proxy(radio_host, static_cast<uint16_t>(radio_port), bind_addr, static_cast<uint16_t>(listen_port), socket_path);
     proxy.set_network_access(read_network_access());
     proxy.set_radio_command(radio_cmd);
     proxy.load_bluetooth();

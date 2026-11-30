@@ -6,4 +6,4 @@ if [ "${MESHZERO_USE_SYSTEM_MESHTASTICD:-0}" = "1" ] && [ -x /usr/bin/meshtastic
     BIN=/usr/bin/meshtasticd
 fi
 mkdir -p -m 0700 /var/lib/meshzero/radio
-exec "$BIN" -p "${MESHZERO_RADIO_PORT:-4404}" -d /var/lib/meshzero/radio -c /etc/meshzero/radio.yaml
+exec "$BIN" -p 4404 -d /var/lib/meshzero/radio -c /etc/meshzero/radio.yaml

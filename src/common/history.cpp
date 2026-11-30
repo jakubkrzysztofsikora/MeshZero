@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "common/history.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <fcntl.h>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -13,6 +15,24 @@
 #include "common/util.h"
 
 namespace mz {
+namespace {
+
+constexpr mode_t kHistoryMode = 0640;
+
+FILE* open_for_append(const std::string& path)
+{
+    const int fd = open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, kHistoryMode);
+    if (fd < 0) return nullptr;
+    struct stat st {};
+    FILE* file = nullptr;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 && fchmod(fd, kHistoryMode) == 0) {
+        file = fdopen(fd, "a");
+    }
+    if (!file) close(fd);
+    return file;
+}
+
+}  // namespace
 
 std::string history_dir()
 {
@@ -25,19 +45,38 @@ std::string history_path()
     return history_dir() + "/messages.log";
 }
 
+bool history_secure()
+{
+    for (const std::string& path : {history_path(), history_path() + ".1"}) {
+        const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) {
+            if (errno == ENOENT) continue;
+            return false;
+        }
+        struct stat st {};
+        const bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+                        fchmod(fd, kHistoryMode) == 0;
+        close(fd);
+        if (!ok) return false;
+    }
+    return true;
+}
+
 HistoryWriter::HistoryWriter(std::string path, size_t max_bytes) : path_(std::move(path)), max_bytes_(max_bytes) {}
 
 void HistoryWriter::write_line(const std::string& line)
 {
     struct stat st {};
-    if (stat(path_.c_str(), &st) == 0 && static_cast<size_t>(st.st_size) > max_bytes_) {
-        rename(path_.c_str(), (path_ + ".1").c_str());
-    }
-    FILE* f = fopen(path_.c_str(), "ae");
+    FILE* f = open_for_append(path_);
     if (!f) return;
+    if (fstat(fileno(f), &st) == 0 && static_cast<size_t>(st.st_size) > max_bytes_ &&
+        rename(path_.c_str(), (path_ + ".1").c_str()) == 0) {
+        fclose(f);
+        f = open_for_append(path_);
+        if (!f) return;
+    }
     fwrite(line.data(), 1, line.size(), f);
     fclose(f);
-    chmod(path_.c_str(), 0644);
 }
 
 void HistoryWriter::append(const StoredMsg& m)
@@ -147,16 +186,20 @@ static bool remove_in_file(const std::string& path, const std::function<bool(con
     }
     in.close();
     if (!changed) return true;
-    const std::string tmp = path + ".tmp";
-    FILE* f               = fopen(tmp.c_str(), "we");
-    if (!f) return false;
-    const bool written = fwrite(kept.data(), 1, kept.size(), f) == kept.size();
-    if (fclose(f) != 0 || !written) {
+    std::string tmp = path + ".XXXXXX";
+    const int fd = mkostemp(tmp.data(), O_CLOEXEC);
+    if (fd < 0) return false;
+    FILE* f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
         unlink(tmp.c_str());
         return false;
     }
-    chmod(tmp.c_str(), 0644);
-    return rename(tmp.c_str(), path.c_str()) == 0;
+    const bool written = fwrite(kept.data(), 1, kept.size(), f) == kept.size();
+    const bool permitted = fchmod(fd, kHistoryMode) == 0;
+    if (fclose(f) == 0 && written && permitted && rename(tmp.c_str(), path.c_str()) == 0) return true;
+    unlink(tmp.c_str());
+    return false;
 }
 
 bool history_remove(const std::function<bool(const StoredMsg&)>& drop, const std::string& path)

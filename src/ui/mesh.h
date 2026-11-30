@@ -196,6 +196,7 @@ public:
     // ---- service ----------------------------------------------------
     // Whether other devices on the network may use the API: -1 unknown, 0, 1.
     int network_access = -1;
+    bool network_available = true;  // for older daemons
     // Whether the radio keeps running with the app closed: -1 unknown, 0, 1.
     int background = -1;
     void set_background(bool on);
@@ -230,6 +231,7 @@ public:
 private:
     void disconnect(const char* why);
     void start_connect();
+    void start_tcp_connect();
     void send_to_radio(const meshtastic_ToRadio& msg);
     void request_config();
     void send_control(const std::string& request);

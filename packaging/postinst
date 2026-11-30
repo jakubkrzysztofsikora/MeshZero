@@ -14,13 +14,17 @@ if [ "$1" = "configure" ]; then
             adduser meshzero "$grp" >/dev/null 2>&1 || true
         fi
     done
+    # Protect history from previous versions before the service is restarted.
+    if [ -d /var/lib/meshzero ] && [ ! -L /var/lib/meshzero ]; then
+        chmod 0750 /var/lib/meshzero
+    fi
     if command -v systemd-tmpfiles >/dev/null 2>&1; then
         systemd-tmpfiles --create /usr/lib/tmpfiles.d/meshzero.conf >/dev/null 2>&1 || true
     fi
     if [ -d /run/systemd/system ]; then
-        systemctl daemon-reload || true
-        systemctl enable meshzero.service >/dev/null 2>&1 || true
-        systemctl restart meshzero.service || true
+        systemctl daemon-reload
+        systemctl enable meshzero.service
+        systemctl restart meshzero.service
     fi
 fi
 exit 0

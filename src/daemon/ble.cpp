@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "daemon/ble.h"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -9,6 +10,7 @@
 
 #include <poll.h>
 
+#include "common/proto.h"
 #include "common/util.h"
 
 #if MESHZERO_BLUETOOTH
@@ -70,6 +72,18 @@ struct Ble::Impl {
     std::string why;
     std::string passkey;
     std::map<std::string, std::string> current;  // per phone: the message it is reading
+
+    bool from_bluez(sd_bus_message* message) const
+    {
+        sd_bus_creds* creds = nullptr;
+        if (sd_bus_get_name_creds(bus, kBluez, SD_BUS_CREDS_UNIQUE_NAME, &creds) < 0) return false;
+        const char* owner = nullptr;
+        const char* sender = sd_bus_message_get_sender(message);
+        const bool allowed = sd_bus_creds_get_unique_name(creds, &owner) >= 0 &&
+                             owner && sender && strcmp(owner, sender) == 0;
+        sd_bus_creds_unref(creds);
+        return allowed;
+    }
 
     // ---- what the bus asks of us -------------------------------------
     static int prop_service_uuid(sd_bus*, const char*, const char*, const char*, sd_bus_message* reply, void*,
@@ -169,6 +183,7 @@ struct Ble::Impl {
     {
         const CharCtx* c = static_cast<CharCtx*>(ud);
         Impl* self       = c->self;
+        if (!self->from_bluez(m)) return -EACCES;
         std::string device;
         uint16_t offset = 0;
         const int r     = read_options(m, device, offset);
@@ -177,6 +192,8 @@ struct Ble::Impl {
         if (c->id == kFromRadio) {
             // A message longer than one packet is fetched in pieces; only a
             // read from the start moves on to the next message.
+            if (device.empty()) return -EINVAL;
+            if (self->current.size() >= 32 && self->current.count(device) == 0) return -ENOSPC;
             std::string& current = self->current[device];
             if (offset == 0) current = self->h.on_read ? self->h.on_read(device) : std::string();
             value = current;
@@ -193,10 +210,12 @@ struct Ble::Impl {
     {
         const CharCtx* c = static_cast<CharCtx*>(ud);
         Impl* self       = c->self;
+        if (!self->from_bluez(m)) return -EACCES;
         const void* data = nullptr;
         size_t len       = 0;
         int r            = sd_bus_message_read_array(m, 'y', &data, &len);
         if (r < 0) return r;
+        if (len == 0 || len > kMaxFramePayload) return -EMSGSIZE;
         const std::string payload(static_cast<const char*>(data), len);
         std::string device;
         uint16_t offset = 0;
@@ -212,12 +231,14 @@ struct Ble::Impl {
     static int on_start_notify(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         const CharCtx* c          = static_cast<CharCtx*>(ud);
+        if (!c->self->from_bluez(m)) return -EACCES;
         c->self->notifying[c->id] = true;
         return sd_bus_reply_method_return(m, "");
     }
     static int on_stop_notify(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         const CharCtx* c          = static_cast<CharCtx*>(ud);
+        if (!c->self->from_bluez(m)) return -EACCES;
         c->self->notifying[c->id] = false;
         return sd_bus_reply_method_return(m, "");
     }
@@ -241,6 +262,7 @@ struct Ble::Impl {
     {
         // The Bluetooth daemon dropped it (adapter switched off, say): offer it again later.
         Impl* self     = static_cast<Impl*>(ud);
+        if (!self->from_bluez(m)) return -EACCES;
         self->adv_ok   = false;
         self->retry_ms = now_ms() + kRetryMs;
         return sd_bus_reply_method_return(m, "");
@@ -256,6 +278,7 @@ struct Ble::Impl {
     static int on_display_passkey(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         const char* device = nullptr;
+        if (!static_cast<Impl*>(ud)->from_bluez(m)) return -EACCES;
         uint32_t passkey   = 0;
         uint16_t entered   = 0;
         const int r        = sd_bus_message_read(m, "ouq", &device, &passkey, &entered);
@@ -268,18 +291,21 @@ struct Ble::Impl {
     static int on_display_pincode(sd_bus_message* m, void* ud, sd_bus_error*)
     {
         const char* device = nullptr;
+        if (!static_cast<Impl*>(ud)->from_bluez(m)) return -EACCES;
         const char* code   = nullptr;
         const int r        = sd_bus_message_read(m, "os", &device, &code);
         if (r < 0) return r;
         static_cast<Impl*>(ud)->set_passkey(code);
         return sd_bus_reply_method_return(m, "");
     }
-    static int on_agent_ok(sd_bus_message* m, void*, sd_bus_error*)
+    static int on_agent_ok(sd_bus_message* m, void* ud, sd_bus_error*)
     {
+        if (!static_cast<Impl*>(ud)->from_bluez(m)) return -EACCES;
         return sd_bus_reply_method_return(m, "");
     }
     static int on_agent_done(sd_bus_message* m, void* ud, sd_bus_error*)
     {
+        if (!static_cast<Impl*>(ud)->from_bluez(m)) return -EACCES;
         static_cast<Impl*>(ud)->set_passkey("");
         return sd_bus_reply_method_return(m, "");
     }

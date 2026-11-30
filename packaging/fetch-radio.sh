@@ -4,12 +4,14 @@
 set -eu
 
 VERSION="2.7.26.61~obs54e0d8d~beta"
-SHA256="53d3bfe23f428c79949f18e083114fe0a3ef2f3aac3a90c0b00b8e33c1b333a7"
-URL="https://download.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_13/arm64/meshtasticd_${VERSION}_arm64.deb"
+SHA256="8a5377ffeb89d98f11f64562f519aa000a536abbf0f40ac44bc2892607855a72"
+BINARY_SHA256="cb21ac2a6098c2924d894321260c461076a3adf1e565bddff512643390ca283f"
+URL="https://downloadcontent.opensuse.org/repositories/network:/Meshtastic:/beta/Debian_13/arm64/meshtasticd_${VERSION}_arm64.deb"
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 OUT="$ROOT/third_party/meshtasticd/arm64"
-if [ -x "$OUT/meshtasticd" ] && [ "$(cat "$OUT/VERSION" 2>/dev/null)" = "$VERSION" ]; then
+if [ -x "$OUT/meshtasticd" ] && [ "$(cat "$OUT/VERSION" 2>/dev/null)" = "$VERSION" ] &&
+    printf '%s  %s\n' "$BINARY_SHA256" "$OUT/meshtasticd" | sha256sum -c --status; then
     echo "meshtasticd $VERSION already present"
     exit 0
 fi
@@ -20,6 +22,7 @@ echo "Downloading meshtasticd $VERSION"
 curl -fL --retry 3 -o "$WORK/meshtasticd.deb" "$URL"
 echo "$SHA256  $WORK/meshtasticd.deb" | sha256sum -c -
 dpkg-deb -x "$WORK/meshtasticd.deb" "$WORK/root"
+printf '%s  %s\n' "$BINARY_SHA256" "$WORK/root/usr/bin/meshtasticd" | sha256sum -c -
 mkdir -p "$OUT"
 install -m 755 "$WORK/root/usr/bin/meshtasticd" "$OUT/meshtasticd"
 echo "$VERSION" > "$OUT/VERSION"

@@ -16,6 +16,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -132,6 +133,32 @@ void Mesh::toast(const std::string& text)
 
 void Mesh::start_connect()
 {
+    if (!host_.empty() && host_.front() == '/') {
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        if (host_.size() < sizeof(addr.sun_path)) {
+            memcpy(addr.sun_path, host_.c_str(), host_.size() + 1);
+            fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            if (fd_ >= 0 && connect(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0 &&
+                errno != EINPROGRESS) {
+                close(fd_);
+                fd_ = -1;
+            }
+        }
+    } else {
+        start_tcp_connect();
+    }
+    if (fd_ < 0) {
+        next_connect_ms_ = now_ms() + kReconnectMs;
+        return;
+    }
+    parser_.reset();
+    out_.clear();
+    set_state(LinkState::Connecting);
+}
+
+void Mesh::start_tcp_connect()
+{
     addrinfo hints{};
     hints.ai_family   = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -152,13 +179,6 @@ void Mesh::start_connect()
         }
     }
     freeaddrinfo(res);
-    if (fd_ < 0) {
-        next_connect_ms_ = now_ms() + kReconnectMs;
-        return;
-    }
-    parser_.reset();
-    out_.clear();
-    set_state(LinkState::Connecting);
 }
 
 void Mesh::disconnect(const char* why)
@@ -517,6 +537,8 @@ void Mesh::on_packet(const meshtastic_MeshPacket& p)
         const std::string text(reinterpret_cast<const char*>(p.decoded.payload.bytes), p.decoded.payload.size);
         if (text == "mz:net=1" || text == "mz:net=0") {
             network_access = text.back() == '1' ? 1 : 0;
+        } else if (text.rfind("mz:netavailable=", 0) == 0) {
+            network_available = text.back() == '1';
         } else if (text == "mz:bg=1" || text == "mz:bg=0") {
             background = text.back() == '1' ? 1 : 0;
         } else if (text == "mz:bgask=1" || text == "mz:bgask=0") {

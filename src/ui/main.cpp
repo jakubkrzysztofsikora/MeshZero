@@ -52,7 +52,7 @@ void usage()
 {
     printf("MeshZero %s - Meshtastic client for the CardputerZero\n\n"
            "  meshzero [options]\n\n"
-           "  --host HOST[:PORT]   API endpoint to connect to (default 127.0.0.1:4403)\n"
+           "  --host HOST[:PORT]   TCP endpoint for development or an absolute Unix socket path\n"
            "  --display KIND       fbdev, sdl or headless (default: fbdev on the device)\n"
            "  --fb PATH            framebuffer device (default: the built-in LCD)\n"
            "  --zoom N             SDL window scale (default 3)\n"
@@ -163,7 +163,7 @@ int run_script(const std::string& path, App& app, Mesh& mesh)
 
 int main(int argc, char** argv)
 {
-    std::string host = "127.0.0.1";
+    std::string host = "/run/meshzero/api.sock";
     int port         = kDefaultApiPort;
     std::string script;
     DisplayOptions display;
@@ -192,7 +192,7 @@ int main(int argc, char** argv)
             return a == "--help" || a == "-h" ? 0 : 2;
         }
     }
-    const size_t colon = host.rfind(':');
+    const size_t colon = !host.empty() && host.front() == '/' ? std::string::npos : host.rfind(':');
     if (colon != std::string::npos) {
         port = atoi(host.substr(colon + 1).c_str());
         host = host.substr(0, colon);

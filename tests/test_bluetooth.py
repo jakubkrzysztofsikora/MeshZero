@@ -86,6 +86,7 @@ async def drain(bus, dest, path, phone):
 
 async def run(daemon_pid):
     bus = await MessageBus(bus_type=BusType.SESSION).connect()
+    await bus.request_name("org.bluez")
     dest = None
     for _ in range(50):
         dest = await find_service(bus, daemon_pid)
@@ -106,10 +107,21 @@ async def run(daemon_pid):
     check(len(services) == 1 and list(services.values())[0]["UUID"].value == "6ba1b218-15a8-461f-9fa8-5dcae273eafd"
           and list(services.values())[0]["Primary"].value, "one primary Meshtastic service is listed")
     check({TORADIO, FROMRADIO, FROMNUM} <= set(chars), "ToRadio, FromRadio and FromNum are listed")
-    check(chars[TORADIO][1]["Flags"].value == ["write"] and chars[FROMRADIO][1]["Flags"].value == ["read"]
-          and chars[FROMNUM][1]["Flags"].value == ["read", "notify"], "without a PIN they are plainly readable and writable")
+    check(chars[TORADIO][1]["Flags"].value == ["encrypt-authenticated-write"]
+          and chars[FROMRADIO][1]["Flags"].value == ["encrypt-authenticated-read"]
+          and chars[FROMNUM][1]["Flags"].value == ["encrypt-authenticated-read", "notify"],
+          "the packaged mode requires authenticated encryption even with a legacy no-PIN setting")
     check(all(c[1]["Service"].value == list(services)[0] for c in chars.values()), "they belong to the service")
     to_radio, from_radio, from_num = chars[TORADIO][0], chars[FROMRADIO][0], chars[FROMNUM][0]
+
+    other = await MessageBus(bus_type=BusType.SESSION).connect()
+    try:
+        await read(other, dest, from_radio, PHONE_A)
+        check(False, "an unrelated bus connection cannot read radio data")
+    except RuntimeError:
+        check(True, "only the Bluetooth daemon can read radio data")
+    finally:
+        other.disconnect()
 
     # Notifications reach BlueZ as changes of the counter's value.
     counts = []
@@ -190,7 +202,7 @@ def main():
                               "--quiet-mesh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.0)
     env = dict(os.environ, MESHZERO_STATE_DIR=state, MESHZERO_BT_BUS="user")
-    proxy = subprocess.Popen([daemon, "serve", "--listen", "127.0.0.1", "--port", "4446", "--radio-port", "4445"],
+    proxy = subprocess.Popen([daemon, "serve", "--socket", os.path.join(state, "api.sock"), "--radio-port", "4445"],
                              env=env, stderr=subprocess.PIPE, text=True)
     try:
         time.sleep(2.5)

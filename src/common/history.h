@@ -41,6 +41,7 @@ struct StoredMsg {
 
 std::string history_dir();
 std::string history_path();
+bool history_secure();
 
 class HistoryWriter {
 public:

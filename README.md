@@ -41,9 +41,8 @@ other mesh networking technologies.
   channels and keys (add by URL or by scanning a QR code with the camera,
   share by QR), custom modem settings, node name and role, position,
   power, network, security, MQTT, telemetry and a few other modules.
-- The Meshtastic TCP API on port 4403, for MeshMonitor, the `meshtastic` CLI
-  or the phone apps over Wi-Fi, or Bluetooth for the phone apps (early
-  access) when there is no Wi-Fi. Setup > App connection picks one.
+- A protected local API for MeshMonitor and the `meshtastic` CLI through SSH
+  forwarding, plus PIN-protected Bluetooth for the phone apps (early access).
 - Supports the new and old model Cap Lora 1262 modules.
 - Community Configs allow meshtastic groups/regions around the world to submit their
   preferred radio and channel configurations for easy setup.
@@ -63,7 +62,7 @@ hotswappable and can cause damage. Avoid using without an antenna attached.
 
 ### Store Install
 
-Get it directly from the built-in store: [MeshZero on Cardputer.cc](https://cardputer.cc/#/apps/MSH0) 
+The [Cardputer.cc listing](https://cardputer.cc/#/apps/MSH0) is upstream MeshZero. Install the hardened package below to use the protections documented here.
 
 ### APT
 
@@ -75,7 +74,7 @@ sudo apt install ./meshzero_<version>_arm64.deb
 Install the dependencies first:
 
 ```sh
-sudo apt install adduser libgpiod3 libi2c0 libinput10 liborcania2.3 libsdl2-2.0-0 libssl3t64 libsystemd0 libulfius2.7t64 libusb-1.0-0 libuv1t64 libx11-6 libxkbcommon0 libyaml-cpp0.8
+sudo apt install adduser nftables libgpiod3 libi2c0 libinput10 liborcania2.3 libsdl2-2.0-0 libssl3t64 libsystemd0 libulfius2.7t64 libusb-1.0-0 libuv1t64 libx11-6 libxkbcommon0 libyaml-cpp0.8
 ```
 
 then install:
@@ -122,23 +121,41 @@ cap and the GPS, so other apps can't use them.
 
 ## Using it from other software
 
-Set Setup > App connection to Wi-Fi first. It is off by default. The Radio page
-then shows the device's IP address. Point a Meshtastic TCP client at it on
-port 4403:
+The package grants access to the radio API and chat history through the
+`meshzero` group. On the Cardputer, grant the device's launcher account
+access once, then log out and back in or reboot so the launcher picks up
+the group membership:
 
 ```sh
-meshtastic --host 192.168.1.50 --info
+sudo adduser "$(id -un)" meshzero
 ```
 
-For MeshMonitor, set `MESHTASTIC_NODE_IP` to that address.
-The API has no authentication, same as any Meshtastic node with networking
-turned on, so while it is on anyone on your network can use the radio.
+The command assumes you run it as the launcher account, before `sudo`.
+Only grant group membership to accounts you trust with the radio's keys,
+settings, and messages. Check the service with `systemctl status meshzero`
+if the app cannot connect.
+
+The packaged service uses `/run/meshzero/api.sock` for clients. For a remote
+Meshtastic TCP client, point it at the local end of an authenticated SSH tunnel:
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes \
+  -L 127.0.0.1:4403:/run/meshzero/api.sock YOUR_USER@CARDPUTER_ADDRESS
+meshtastic --host 127.0.0.1 --info
+```
+
+The SSH account must belong to the `meshzero` group. The address can be the
+Cardputer's Tailscale address. The packaged service uses its own nftables
+table to reserve TCP 4404 for the service account and block traffic from
+non-loopback interfaces. If you globally flush the firewall, restart
+`meshzero.service` to restore its table. The service's IP sandbox also
+restricts traffic to loopback, so its built-in MQTT client cannot connect
+to an external broker. File transfer through the proxy is disabled.
 
 ## Bluetooth (early access)
 
 Set Setup > App connection to Bluetooth and pick the device in the Meshtastic
-phone app (not in the phone's own Bluetooth settings). Wi-Fi and Bluetooth are
-not on at the same time: choosing one turns the other off. The device shows up
+phone app. The device shows up
 as your short name and four digits, like `MZ01_1a2b`. The first time,
 a six-digit code appears on the Cardputer to type on the phone, so keep
 MeshZero open for that. After pairing, the phone connects by itself, and a
@@ -146,9 +163,6 @@ Bluetooth icon shows in the top bar while it is connected.
 
 To unpair, use "Forget the paired phone" on the same page, and forget the
 device in the phone's Bluetooth settings too.
-
-Pairing can be set to "No PIN". Then any phone nearby can connect and change
-the radio's settings, so use it with care.
 
 ## Building
 
@@ -167,8 +181,9 @@ a radio with a handful of nodes:
 ```sh
 pip install meshtastic
 python3 tools/fakeradio.py &
-MESHZERO_STATE_DIR=/tmp/mz build/host/meshzerod serve &
-MESHZERO_STATE_DIR=/tmp/mz build/host/meshzero --display sdl
+mkdir -m 700 -p /tmp/mz
+MESHZERO_STATE_DIR=/tmp/mz build/host/meshzerod serve --socket /tmp/mz/api.sock &
+MESHZERO_STATE_DIR=/tmp/mz build/host/meshzero --host /tmp/mz/api.sock --display sdl
 ```
 
 The arm64 package is cross-built in Docker:

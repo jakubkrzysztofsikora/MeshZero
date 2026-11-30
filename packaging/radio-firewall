@@ -1,0 +1,28 @@
+#!/bin/sh
+# Own one table and update it atomically without changing other firewall rules.
+set -eu
+
+case "${1:-}" in
+    start)
+        radio_uid=$(id -u meshzero)
+        /usr/sbin/nft -f - <<RULES
+destroy table inet meshzero_radio
+table inet meshzero_radio {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname != "lo" tcp dport 4404 drop
+    }
+    chain output {
+        type filter hook output priority filter; policy accept;
+        oifname "lo" tcp dport 4404 meta skuid != $radio_uid reject with tcp reset
+    }
+}
+RULES
+        ;;
+    stop)
+        /usr/sbin/nft destroy table inet meshzero_radio
+        ;;
+    *)
+        exit 2
+        ;;
+esac

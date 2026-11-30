@@ -13,6 +13,8 @@ endif()
 option(MESHZERO_SDL "Build the SDL desktop window backend (needs libsdl2-dev)" OFF)
 option(MESHZERO_BUILD_UI "Build the LVGL user interface" ON)
 set(MESHZERO_LVGL_VERSION "v9.3.0" CACHE STRING "LVGL release tag")
+set(MESHZERO_LVGL_SHA256 "4933becfd3603b29158a5d04138139582836ef2bc17beb6c39dccda9cb0d32e7"
+    CACHE STRING "SHA-256 of the LVGL release archive")
 
 include(GNUInstallDirs)
 
@@ -76,7 +78,8 @@ if(MESHZERO_BUILD_UI)
     # SOURCE_SUBDIR names a directory without a CMakeLists.txt on purpose: the
     # sources are only downloaded, and compiled by the target below.
     FetchContent_Declare(lvgl_src
-        URL "https://github.com/lvgl/lvgl/archive/refs/tags/${MESHZERO_LVGL_VERSION}.tar.gz"
+        URL "https://codeload.github.com/lvgl/lvgl/tar.gz/refs/tags/${MESHZERO_LVGL_VERSION}"
+        URL_HASH "SHA256=${MESHZERO_LVGL_SHA256}"
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
         SOURCE_SUBDIR docs)
     FetchContent_MakeAvailable(lvgl_src)
@@ -128,6 +131,11 @@ if(MESHZERO_BUILD_TESTS)
         if(_mz_no_meshtastic EQUAL 0)
             add_test(NAME proxy COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_proxy.py" "$<TARGET_FILE:meshzerod>")
+            add_test(NAME hardening_proxy COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hardening.py" "$<TARGET_FILE:meshzerod>")
+            add_test(NAME hardening_unix COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hardening.py" "$<TARGET_FILE:meshzerod>" --unix)
+            set_tests_properties(hardening_unix PROPERTIES SKIP_RETURN_CODE 77)
         else()
             message(STATUS "Python package 'meshtastic' not found; skipping the proxy end-to-end test")
         endif()
@@ -137,6 +145,7 @@ if(MESHZERO_BUILD_TESTS)
         if(_mz_no_dbus_fast EQUAL 0 AND MESHZERO_SDBUS_INCLUDE AND MESHZERO_SDBUS_LIBRARY)
             add_test(NAME bluetooth COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bluetooth.py" "$<TARGET_FILE:meshzerod>")
+            set_tests_properties(bluetooth PROPERTIES SKIP_REGULAR_EXPRESSION "no D-Bus session bus")
         endif()
     endif()
 endif()
