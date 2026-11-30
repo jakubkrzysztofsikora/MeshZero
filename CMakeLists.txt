@@ -10,6 +10,17 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# The native radio also parses network input. Harden both first-party
+# executables and the code they link from the static libraries.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    include(CheckPIESupported)
+    check_pie_supported(LANGUAGES C CXX)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    add_compile_options(-fstack-protector-strong
+        "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-D_FORTIFY_SOURCE=3>")
+    add_link_options("LINKER:-z,relro,-z,now")
+endif()
+
 option(MESHZERO_SDL "Build the SDL desktop window backend (needs libsdl2-dev)" OFF)
 option(MESHZERO_BUILD_UI "Build the LVGL user interface" ON)
 set(MESHZERO_LVGL_VERSION "v9.3.0" CACHE STRING "LVGL release tag")
