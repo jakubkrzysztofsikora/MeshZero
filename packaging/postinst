@@ -25,6 +25,14 @@ if [ "$1" = "configure" ]; then
         systemctl daemon-reload
         systemctl enable meshzero.service
         systemctl restart meshzero.service
+        # Remove only the table that the previous hardened service owned.
+        case "${2:-}" in
+            *+hardening.1)
+                if [ -x /usr/sbin/nft ]; then
+                    /usr/sbin/nft destroy table inet meshzero_radio || true
+                fi
+                ;;
+        esac
     fi
 fi
 exit 0

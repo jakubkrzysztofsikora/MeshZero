@@ -65,9 +65,9 @@ uint64_t key_of(int layer, int z, int x, int y)
            static_cast<uint64_t>(y);
 }
 
-std::string path_of(int layer, int z, int x, int y)
+std::string path_of(int layer, int z, int x, int y, bool downloaded = false)
 {
-    return dir() + "/" + kLayers[layer].id + "/" + std::to_string(z) + "/" + std::to_string(x) + "/" +
+    return dir() + (downloaded ? "/downloads/" : "/") + kLayers[layer].id + "/" + std::to_string(z) + "/" + std::to_string(x) + "/" +
            std::to_string(y) + kLayers[layer].ext;
 }
 
@@ -106,7 +106,13 @@ bool decode_png(const std::vector<uint8_t>& png, std::vector<uint16_t>& px)
     // red, green, blue and alpha bytes, where the original gives bare pixels.
     unsigned char* out = nullptr;
     unsigned w = 0, h = 0;
-    const unsigned err = lodepng_decode32(&out, &w, &h, png.data(), png.size());
+    LodePNGState state;
+    lodepng_state_init(&state);
+    state.info_raw.colortype = LCT_RGBA;
+    state.info_raw.bitdepth = 8;
+    state.decoder.zlibsettings.max_output_size = 1024 * 1024;
+    const unsigned err = lodepng_decode(&out, &w, &h, &state, png.data(), png.size());
+    lodepng_state_cleanup(&state);
     lv_draw_buf_t* buf = reinterpret_cast<lv_draw_buf_t*>(out);
     const bool ok      = err == 0 && buf && w == kTilePx && h == kTilePx && buf->data_size >= kPixels * 4;
     if (ok) {
@@ -263,7 +269,7 @@ void trim_cache()
     uintmax_t bytes = 0;
     for (const Layer& layer : kLayers) {
         std::error_code error;
-        const fs::path root = fs::path(dir()) / layer.id;
+        const fs::path root = fs::path(dir()) / "downloads" / layer.id;
         if (fs::symlink_status(root, error).type() != fs::file_type::directory) continue;
         fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, error), end;
         while (!error && it != end) {
@@ -342,7 +348,7 @@ void worker()
                                          "MeshZero/" MESHZERO_VERSION " (+https://github.com/s0liton/MeshZero)"};
         std::vector<std::string> paths;
         for (const Request& r : batch) {
-            const std::string path = path_of(r.layer, r.z, r.x, r.y);
+            const std::string path = path_of(r.layer, r.z, r.x, r.y, true);
             make_dirs(path.substr(0, path.rfind('/')));
             paths.push_back(path);
             args.push_back("-o");
@@ -432,15 +438,16 @@ const uint16_t* get(int layer, int zoom, int x, int y, bool want)
         g_decoded.splice(g_decoded.begin(), g_decoded, it->second);
         return it->second->px.data();
     }
-    std::vector<uint8_t> png;
-    if (!read_file(path_of(layer, zoom, x, y), png)) {
-        if (want) request(layer, zoom, x, y);
-        return nullptr;
-    }
     Decoded d;
     d.key = key;
-    // A file that is no map tile stays as it is; it just is not shown.
-    if (!decode(png, d.px)) return nullptr;
+    std::vector<uint8_t> data;
+    if (!read_file(path_of(layer, zoom, x, y), data) || !decode(data, d.px)) {
+        data.clear();
+        if (!read_file(path_of(layer, zoom, x, y, true), data) || !decode(data, d.px)) {
+            if (want) request(layer, zoom, x, y);
+            return nullptr;
+        }
+    }
     g_decoded.push_front(std::move(d));
     g_decoded_index[key] = g_decoded.begin();
     while (g_decoded.size() > kDecodedMax) {

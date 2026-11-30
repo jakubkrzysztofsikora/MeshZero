@@ -25,7 +25,7 @@ I2C:
   I2CDevice: /dev/i2c-1
 
 Logging:
-  LogLevel: info   # debug, info, warn, error
+  LogLevel: warn
 
 General:
   MaxNodes: 200

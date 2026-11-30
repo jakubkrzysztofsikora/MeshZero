@@ -1737,7 +1737,7 @@ int main(int argc, char** argv)
             }
             return 0;
         }
-        if (cmd == "doctor") return hw_doctor(radio_port, listen_port);
+        if (cmd == "doctor") return hw_doctor(radio_port);
         if (cmd != "serve") {
             usage();
             return 2;

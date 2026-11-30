@@ -115,6 +115,7 @@ std::string Mesh::radio_note()
 
 std::string Mesh::offline_text()
 {
+    if (socket_access_denied_) return "meshzero group required";
     const std::string note = radio_note();
     if (note == "nocap") return "no LoRa cap";
     if (note == "starting" || note == "stopped") return "starting radio";
@@ -133,6 +134,7 @@ void Mesh::toast(const std::string& text)
 
 void Mesh::start_connect()
 {
+    socket_access_denied_ = false;
     if (!host_.empty() && host_.front() == '/') {
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
@@ -141,6 +143,7 @@ void Mesh::start_connect()
             fd_ = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
             if (fd_ >= 0 && connect(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0 &&
                 errno != EINPROGRESS) {
+                socket_access_denied_ = errno == EACCES || errno == EPERM;
                 close(fd_);
                 fd_ = -1;
             }

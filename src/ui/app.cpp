@@ -6,7 +6,6 @@
 
 #include "common/util.h"
 #include "ui/sound.h"
-#include "ui/update.h"
 
 namespace mz {
 
@@ -404,9 +403,6 @@ void App::tick()
 
     if (now - last_tick_ >= 250) {
         last_tick_ = now;
-        if (update::take_notice()) {
-            notify(LV_SYMBOL_DOWNLOAD " MeshZero " + update::available() + " is available");
-        }
         // Once a session, so that a radio which won't take it can't keep restarting.
         if (mesh.ready() && mesh.config.has_lora && !coding_rate_checked_) {
             coding_rate_checked_ = true;

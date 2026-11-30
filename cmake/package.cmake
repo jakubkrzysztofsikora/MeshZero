@@ -43,7 +43,7 @@ else()
     message(STATUS "Radio daemon binary not found; the package will not include it")
 endif()
 
-install(PROGRAMS packaging/radio-start packaging/radio-firewall DESTINATION /usr/lib/meshzero)
+install(PROGRAMS packaging/radio-start packaging/service-start DESTINATION /usr/lib/meshzero)
 install(FILES packaging/radio.yaml packaging/meshzero.conf DESTINATION /etc/meshzero)
 install(FILES packaging/meshzero.service DESTINATION /usr/lib/systemd/system)
 install(FILES packaging/tmpfiles.conf DESTINATION /usr/lib/tmpfiles.d RENAME meshzero.conf)
@@ -56,7 +56,7 @@ set(CPACK_SET_DESTDIR ON)
 set(CPACK_INSTALL_PREFIX "/usr")
 set(CPACK_OUTPUT_FILE_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/dist")
 set(CPACK_PACKAGE_NAME "meshzero")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+hardening.1")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}+hardening.2")
 set(CPACK_PACKAGE_CONTACT "${MESHZERO_MAINTAINER}")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Meshtastic client for the CardputerZero and Cap LoRa-1262")
 set(CPACK_PACKAGE_DESCRIPTION
@@ -73,7 +73,7 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/s0liton/MeshZero")
 # The first line covers MeshZero's own programs; the rest is what the bundled
 # radio daemon links against (taken from its upstream Debian 13 package).
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
-    "libc6 (>= 2.38), libstdc++6 (>= 11), libgcc-s1, libsystemd0, adduser, nftables, libgpiod3 (>= 2.1), libi2c0 (>= 4.0), libinput10, liborcania2.3, libsdl2-2.0-0, libssl3t64, libulfius2.7t64, libusb-1.0-0, libuv1t64, libx11-6, libxkbcommon0, libyaml-cpp0.8")
+    "libc6 (>= 2.38), libstdc++6 (>= 11), libgcc-s1, libsystemd0, adduser, systemd (>= 253), libgpiod3 (>= 2.1), libi2c0 (>= 4.0), libinput10, liborcania2.3, libsdl2-2.0-0, libssl3t64, libulfius2.7t64, libusb-1.0-0, libuv1t64, libx11-6, libxkbcommon0, libyaml-cpp0.8")
 # Scanning QR codes with the camera uses rpicam-vid when it is there.
 set(CPACK_DEBIAN_PACKAGE_SUGGESTS "rpicam-apps | rpicam-apps-lite")
 # Looking for a newer release uses curl when it is there.

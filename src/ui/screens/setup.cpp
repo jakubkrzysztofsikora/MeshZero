@@ -15,7 +15,6 @@
 #include "ui/screens/editor.h"
 #include "ui/compass.h"
 #include "ui/tiles.h"
-#include "ui/update.h"
 
 namespace mz {
 namespace {
@@ -1919,14 +1918,23 @@ public:
               });
         entry("App connection",
               mesh.app_connection() == Mesh::kAppWifi ? "Wi-Fi" : mesh.app_connection() == Mesh::kAppBluetooth ? "Bluetooth" : "off",
-              "How other apps use this radio: over Wi-Fi, for MeshMonitor, the meshtastic command or a phone app on "
-              "your network, or over Bluetooth, for a phone app when there is no Wi-Fi to share. One at a time.",
+              mesh.network_available
+                  ? "Choose TCP or Bluetooth for other Meshtastic clients."
+                  : "Pair a phone over Bluetooth. Remote TCP clients use an authenticated SSH tunnel.",
               [a]() { a->push(make_app_connection(*a)); });
         header("Modules");
-        entry("MQTT", mesh.modules.mqtt.enabled ? "on" : "off",
-              "Connects the radio to an MQTT server over the internet, to link channels with other meshes and report "
-              "to online maps.",
-              open(page_mqtt));
+        entry("MQTT", mesh.network_available ? (mesh.modules.mqtt.enabled ? "on" : "off") : "isolated",
+              mesh.network_available ? "Connects the radio to a broker for online channels and map reports."
+                                     : "The packaged radio cannot connect directly to external MQTT brokers.",
+              [a]() {
+                  if (a->mesh.network_available) {
+                      a->push(page_mqtt(*a));
+                  } else {
+                      a->push(make_text_view(*a, "MQTT",
+                          "Direct broker connections are disabled by the radio's network isolation. "
+                          "Saved settings are kept. A compatible paired phone can provide its own MQTT proxy."));
+                  }
+              });
         entry("Telemetry", "",
               "Sends battery, uptime and readings from attached sensors to the mesh, and sets how often.",
               open(page_telemetry));
@@ -2014,25 +2022,6 @@ public:
                                                m->factory_reset(c == 2);
                                                a->toast("Factory reset. Radio restarting.");
                                            }
-                                       }));
-              });
-        const std::string newer = update::available();
-        entry("Updates",
-              !newer.empty() ? newer + " available" : !update::enabled() ? "off" : update::checked() ? "up to date" : "",
-              "Shows your MeshZero version. When it opens, MeshZero checks GitHub for a newer release, at most once "
-              "an hour, and tells you. It never installs anything; the check can be turned off.",
-              [a, newer]() {
-                  const bool on    = update::enabled();
-                  std::string text = "This is MeshZero " MESHZERO_VERSION ".";
-                  if (!newer.empty()) {
-                      text += " Version " + newer + " is available: update from the store, or get the package from "
-                              "github.com/s0liton/MeshZero/releases.";
-                  }
-                  if (!on) text += "\n\nUpdate checks are turned off.";
-                  a->push(make_confirm(*a, "Updates", text,
-                                       {"Back", on ? "Turn off update checks" : "Turn on update checks"},
-                                       [on](int c) {
-                                           if (c == 1) update::set_enabled(!on);
                                        }));
               });
         entry("Map downloads", tiles::downloads() ? "on" : "off",

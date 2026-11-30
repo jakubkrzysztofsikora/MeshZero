@@ -1,0 +1,25 @@
+#!/bin/sh
+# systemd opens these descriptors before entering the service network namespace.
+set -eu
+
+case "${LISTEN_PID:-}:${LISTEN_FDS:-}:${LISTEN_FDNAMES:-}" in
+    "$$:1:host-netns"|"$$:2:host-netns:host-wlan-mac") ;;
+    *)
+        echo "meshzero: missing the systemd host network namespace descriptor" >&2
+        exit 1
+        ;;
+esac
+if [ ! -e /proc/self/fd/3 ] || [ ! -e /proc/self/ns/net ] ||
+    [ /proc/self/fd/3 -ef /proc/self/ns/net ]; then
+    echo "meshzero: refusing to start the radio without an isolated network namespace" >&2
+    exit 1
+fi
+
+unset MESHZERO_HOST_WLAN_MAC
+if [ "$LISTEN_FDS" = 2 ]; then
+    IFS= read -r MESHZERO_HOST_WLAN_MAC <&4 || exit 1
+    export MESHZERO_HOST_WLAN_MAC
+fi
+unset LISTEN_PID LISTEN_FDS LISTEN_FDNAMES
+exec /usr/bin/meshzerod serve --socket /run/meshzero/api.sock --radio-host 127.0.0.1 --radio-port 4404 \
+    --radio /usr/lib/meshzero/radio-start 3<&- 4<&-

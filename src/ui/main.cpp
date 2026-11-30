@@ -20,7 +20,6 @@
 #include "ui/keys.h"
 #include "ui/mesh.h"
 #include "ui/sound.h"
-#include "ui/update.h"
 
 using namespace mz;
 
@@ -221,11 +220,8 @@ int main(int argc, char** argv)
 
         if (!script.empty()) {
             sound::set_enabled(false);
-            // Scripted runs stay off the network unless told where to look.
-            if (getenv("MESHZERO_UPDATE_URL")) update::start();
             rc = run_script(script, app, mesh);
         } else {
-            update::start();
             Keypad keypad;
             const bool device_keys = display_kind() == DisplayKind::Fbdev;
             if (device_keys && !keypad.open_default()) fprintf(stderr, "meshzero: no keyboard found\n");

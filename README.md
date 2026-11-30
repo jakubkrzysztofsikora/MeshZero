@@ -74,7 +74,7 @@ sudo apt install ./meshzero_<version>_arm64.deb
 Install the dependencies first:
 
 ```sh
-sudo apt install adduser nftables libgpiod3 libi2c0 libinput10 liborcania2.3 libsdl2-2.0-0 libssl3t64 libsystemd0 libulfius2.7t64 libusb-1.0-0 libuv1t64 libx11-6 libxkbcommon0 libyaml-cpp0.8
+sudo apt install adduser systemd libgpiod3 libi2c0 libinput10 liborcania2.3 libsdl2-2.0-0 libssl3t64 libsystemd0 libulfius2.7t64 libusb-1.0-0 libuv1t64 libx11-6 libxkbcommon0 libyaml-cpp0.8
 ```
 
 then install:
@@ -145,12 +145,19 @@ meshtastic --host 127.0.0.1 --info
 ```
 
 The SSH account must belong to the `meshzero` group. The address can be the
-Cardputer's Tailscale address. The packaged service uses its own nftables
-table to reserve TCP 4404 for the service account and block traffic from
-non-loopback interfaces. If you globally flush the firewall, restart
-`meshzero.service` to restore its table. The service's IP sandbox also
-restricts traffic to loopback, so its built-in MQTT client cannot connect
-to an external broker. File transfer through the proxy is disabled.
+Cardputer's Tailscale address. The service keeps TCP 4404 in a private
+network namespace and refuses to start if it shares the host namespace.
+On the stock image it preserves the radio identity from `wlan0`. If your
+radio used a different interface, set `MESHZERO_RADIO_MAC` to the original
+MAC in `/etc/meshzero/meshzero.conf` before restarting.
+
+The built-in MQTT client cannot reach external brokers. A compatible phone
+can provide its own MQTT proxy. File transfer through MeshZero is disabled.
+The bundled radio's console output is suppressed to protect credentials, so
+use the proxy's service status for startup diagnostics.
+
+This fork does not automatically check upstream for updates. Downloaded map
+tiles use a separate cache from manually staged offline tiles.
 
 ## Bluetooth (early access)
 

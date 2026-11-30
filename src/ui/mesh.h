@@ -271,6 +271,7 @@ private:
     uint32_t id_seq_          = 0;
     bool history_loaded_      = false;
     std::string radio_note_;
+    bool socket_access_denied_ = false;
     uint64_t cap_checked_ms_  = 0;
     bool has_active_          = false;
     ChatKey active_;

@@ -100,7 +100,8 @@ if(MESHZERO_BUILD_UI)
     file(GLOB_RECURSE MESHZERO_LVGL_SOURCES "${lvgl_src_SOURCE_DIR}/src/*.c")
     add_library(lvgl STATIC ${MESHZERO_LVGL_SOURCES})
     target_include_directories(lvgl PUBLIC "${lvgl_src_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/config")
-    target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE)
+    # Map tiles need pixel data and transparency, not PNG metadata.
+    target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE LODEPNG_NO_COMPILE_ANCILLARY_CHUNKS)
     target_compile_options(lvgl PRIVATE -w)
 
     file(GLOB MESHZERO_UI_SOURCES CONFIGURE_DEPENDS
@@ -137,6 +138,9 @@ if(MESHZERO_BUILD_TESTS)
     # End-to-end proxy test; needs the reference Python client (pip install meshtastic).
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_FOUND)
+        add_test(NAME service_namespace_guard COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_service_start.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/packaging/service-start")
         execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import meshtastic"
             RESULT_VARIABLE _mz_no_meshtastic OUTPUT_QUIET ERROR_QUIET)
         if(_mz_no_meshtastic EQUAL 0)

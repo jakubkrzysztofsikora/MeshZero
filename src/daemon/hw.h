@@ -27,6 +27,6 @@ const char* hw_cap_name(Cap cap);
 int hw_status();
 
 // Checks devices, services and ports. Returns a process exit code.
-int hw_doctor(int radio_port, int api_port);
+int hw_doctor(int radio_port);
 
 }  // namespace mz

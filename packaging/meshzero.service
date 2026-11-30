@@ -1,7 +1,7 @@
 [Unit]
 Description=MeshZero (Meshtastic radio on the Cap LoRa-1262 and its API)
 Documentation=file:///usr/share/doc/meshzero/README.md
-After=network.target nftables.service
+After=network.target
 # Only one process can own the radio.
 Conflicts=meshtasticd.service
 
@@ -18,14 +18,16 @@ UMask=0027
 EnvironmentFile=-/etc/meshzero/meshzero.conf
 # Serves the API and runs the radio daemon while a LoRa cap is attached and
 # the radio is needed.
-ExecStartPre=+/usr/lib/meshzero/radio-firewall start
-ExecStart=/usr/bin/meshzerod serve --socket /run/meshzero/api.sock --radio-host 127.0.0.1 --radio-port 4404 --radio /usr/lib/meshzero/radio-start
+OpenFile=/proc/1/ns/net:host-netns:read-only
+OpenFile=/sys/class/net/wlan0/address:host-wlan-mac:read-only,graceful
+ExecStart=/usr/lib/meshzero/service-start
 ExecStopPost=-/usr/bin/meshzerod hw off
-ExecStopPost=-+/usr/lib/meshzero/radio-firewall stop
 Restart=always
 RestartSec=2
 NoNewPrivileges=yes
 ProtectSystem=strict
+PrivateNetwork=yes
+RestrictNamespaces=yes
 IPAddressDeny=any
 IPAddressAllow=localhost
 SocketBindDeny=any

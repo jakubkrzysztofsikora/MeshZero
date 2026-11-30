@@ -10,6 +10,7 @@
 
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -28,7 +29,20 @@ struct Note {
 bool g_enabled   = true;
 pid_t g_player   = -1;
 Kind g_playing   = Kind::Message;
-bool g_written[2] = {false, false};
+struct SoundFiles {
+    std::string directory;
+    std::string paths[2];
+
+    ~SoundFiles()
+    {
+        for (const std::string& path : paths) {
+            if (!path.empty()) unlink(path.c_str());
+        }
+        if (!directory.empty()) rmdir(directory.c_str());
+    }
+};
+
+SoundFiles g_files;
 uint64_t g_last_ms = 0;  // when the last sound started
 
 // A busy channel should not turn into a row of beeps.
@@ -78,15 +92,15 @@ std::string render(const std::vector<Note>& notes)
 
 std::string file_of(Kind kind)
 {
-    const char* dir = getenv("XDG_RUNTIME_DIR");
-    return std::string(dir && dir[0] ? dir : "/tmp") + "/meshzero-" + std::to_string(getuid()) +
-           (kind == Kind::Alert ? "-alert.wav" : "-message.wav");
-}
-
-bool write_file(Kind kind, const std::string& path)
-{
     const size_t slot = kind == Kind::Alert ? 1 : 0;
-    if (g_written[slot]) return true;
+    if (!g_files.paths[slot].empty()) return g_files.paths[slot];
+    if (g_files.directory.empty()) {
+        const char* runtime = getenv("XDG_RUNTIME_DIR");
+        std::string directory = std::string(runtime && runtime[0] ? runtime : "/tmp") + "/meshzero-sound-XXXXXX";
+        if (!mkdtemp(directory.data())) return {};
+        g_files.directory = std::move(directory);
+    }
+
     std::vector<Note> notes;
     if (kind == Kind::Alert) {
         for (int i = 0; i < 3; ++i) {
@@ -98,17 +112,22 @@ bool write_file(Kind kind, const std::string& path)
         notes = {{988, 70}, {0, 25}, {1319, 110}};
     }
     const std::string wav = render(notes);
-    const std::string tmp = path + ".tmp";
-    FILE* f               = fopen(tmp.c_str(), "wb");
-    if (!f) return false;
-    const bool ok = fwrite(wav.data(), 1, wav.size(), f) == wav.size();
-    fclose(f);
-    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
-        unlink(tmp.c_str());
-        return false;
+    const std::string path = g_files.directory + (kind == Kind::Alert ? "/alert.wav" : "/message.wav");
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return {};
+    FILE* file = fdopen(fd, "wb");
+    if (!file) {
+        close(fd);
+        unlink(path.c_str());
+        return {};
     }
-    g_written[slot] = true;
-    return true;
+    const bool written = fwrite(wav.data(), 1, wav.size(), file) == wav.size();
+    if (fclose(file) != 0 || !written) {
+        unlink(path.c_str());
+        return {};
+    }
+    g_files.paths[slot] = path;
+    return path;
 }
 
 }  // namespace
@@ -135,7 +154,7 @@ void play(Kind kind)
     }
 
     const std::string path = file_of(kind);
-    if (!write_file(kind, path)) return;
+    if (path.empty()) return;
     const std::string cmd = custom ? std::string(custom) + " \"$1\"" : kPlayers;
 
     const pid_t pid = fork();

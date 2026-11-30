@@ -5,5 +5,24 @@ BIN=/usr/lib/meshzero/meshtasticd
 if [ "${MESHZERO_USE_SYSTEM_MESHTASTICD:-0}" = "1" ] && [ -x /usr/bin/meshtasticd ]; then
     BIN=/usr/bin/meshtasticd
 fi
+config=/etc/meshzero/radio.yaml
+mac=${MESHZERO_RADIO_MAC:-}
+if [ -z "$mac" ] && grep -Eq "^[[:space:]]*MACAddressSource:[[:space:]]*['\"]?wlan0['\"]?([[:space:]]*(#.*)?)$" "$config"; then
+    mac=${MESHZERO_HOST_WLAN_MAC:-}
+    if [ -z "$mac" ]; then
+        echo "meshzero: wlan0 identity unavailable; set MESHZERO_RADIO_MAC to the original radio MAC" >&2
+        exit 1
+    fi
+fi
+set -- -p 4404 -d /var/lib/meshzero/radio -c "$config"
+if [ -n "$mac" ]; then
+    if ! printf '%s\n' "$mac" | grep -Eq '^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$|^[[:xdigit:]]{12}$'; then
+        echo "meshzero: invalid radio MAC" >&2
+        exit 1
+    fi
+    set -- "$@" -h "$mac"
+fi
 mkdir -p -m 0700 /var/lib/meshzero/radio
-exec "$BIN" -p 4404 -d /var/lib/meshzero/radio -c /etc/meshzero/radio.yaml
+# Upstream logs broker credentials at info level. An existing conffile or a
+# system-installed backend may enable those messages, so drop its console output.
+exec "$BIN" "$@" >/dev/null 2>&1

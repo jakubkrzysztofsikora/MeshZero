@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 
 #include <arpa/inet.h>
@@ -15,6 +16,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #include <linux/spi/spidev.h>
 
@@ -308,7 +310,7 @@ int hw_status()
     return driven ? 0 : 1;
 }
 
-int hw_doctor(int radio_port, int api_port)
+int hw_doctor(int radio_port)
 {
     int problems     = 0;
     const auto check = [&problems](bool ok, const char* what, const std::string& hint) {
@@ -333,18 +335,30 @@ int hw_doctor(int radio_port, int api_port)
     device(env_or("MESHZERO_GPS_DEV", "/dev/ttyS0"), R_OK | W_OK, "GNSS serial port",
            "enable the UART (enable_uart=1) and remove the serial console", "dialout");
     device(rail_path(), W_OK, "5V rail control for the cap", "the ext_5v_out control is not present on this image", "gpio");
+    const std::string api = "/run/meshzero/api.sock";
+    sockaddr_un addr{};
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, api.c_str(), api.size() + 1);
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const bool api_open = fd >= 0 && connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+    if (fd >= 0) close(fd);
+
+    std::ifstream status(history_dir() + "/radio-status");
+    std::string radio_status;
+    std::getline(status, radio_status);
     const int cap = hw_status();
     if (cap == 2) {
         // No expander. Expected for the older cap model, so look for the radio instead.
-        const bool found = hw_cap_check(radio_port) == Cap::Legacy;
+        const bool found = (api_open && radio_status == "ok") || hw_cap_check(radio_port) == Cap::Legacy;
         check(found, found ? "LoRa cap (older model, No RF Switch)" : "LoRa cap",
             "power off, attach the cap, and power on");
     } else {
         check(cap == 0, "LoRa cap antenna switch", "power off, attach the cap, and power on");
     }
-    check(tcp_port_open(radio_port), "Radio daemon API (local)",
-          "see 'journalctl -u meshzero -n 40'");
-    check(tcp_port_open(api_port), "MeshZero API for clients", "see 'journalctl -u meshzero -n 40'");
+    check(api_open, "MeshZero service socket", "check the meshzero service and this account's group membership");
+    if (api_open) {
+        printf("[info] Radio state: %s\n", radio_status.empty() ? "not reported yet" : radio_status.c_str());
+    }
     printf("%s\n", problems == 0 ? "All checks passed." : "Some checks failed; see above.");
     return problems == 0 ? 0 : 1;
 }
