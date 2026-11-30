@@ -39,6 +39,10 @@
 #include "daemon/ble.h"
 #include "daemon/hw.h"
 
+#if MESHZERO_BLUETOOTH
+#include <systemd/sd-daemon.h>
+#endif
+
 using namespace mz;
 
 namespace {
@@ -337,12 +341,13 @@ public:
     }
 
     Proxy(std::string upstream_host, uint16_t upstream_port, std::string bind_addr, uint16_t listen_port,
-          std::string socket_path)
+          std::string socket_path, bool isolated_radio)
         : upstream_host_(std::move(upstream_host)),
           upstream_port_(upstream_port),
           bind_addr_(std::move(bind_addr)),
           listen_port_(listen_port),
           socket_path_(std::move(socket_path)),
+          isolated_radio_(isolated_radio),
           rng_(std::random_device{}())
     {
     }
@@ -407,6 +412,7 @@ private:
     std::string bind_addr_;
     uint16_t listen_port_;
     std::string socket_path_;
+    bool isolated_radio_;
     int socket_lock_fd_ = -1;
 
     std::vector<int> listen_fds_;
@@ -1172,7 +1178,9 @@ void Proxy::send_control(Client& c)
     // bt: -1 where this build cannot do Bluetooth. btok: phones can find it now.
     for (const std::string& setting :
          {std::string("net=") + (net_access_ ? "1" : "0"),
-          std::string("netavailable=") + (socket_path_.empty() ? "1" : "0"), std::string("bg=") + (background_ ? "1" : "0"),
+          std::string("netavailable=") + (socket_path_.empty() ? "1" : "0"),
+          std::string("btpinrequired=") + (socket_path_.empty() ? "0" : "1"),
+          std::string("directmqtt=") + (isolated_radio_ ? "0" : "1"), std::string("bg=") + (background_ ? "1" : "0"),
           std::string("bgask=") + (exists(background_ask_path()) ? "1" : "0"),
           std::string("bt=") + (!Ble::supported() ? "-1" : bt_enabled_ ? "1" : "0"),
           std::string("btpin=") + (bt_pin_ ? "1" : "0"), "btname=" + bt_name_,
@@ -1651,7 +1659,7 @@ void usage()
             "  meshzerod bluetooth on|off|status|forget\n"
             "                                  let phones use the radio over Bluetooth (early access);\n"
             "                                  forget drops the pairing with every phone\n"
-            "  meshzerod doctor                check that everything the radio needs is present\n\n"
+            "  meshzerod doctor [--socket PATH | --listen ADDR --port N] check the app and radio\n\n"
             "Environment: MESHZERO_API_BIND, MESHZERO_API_PORT, MESHZERO_RADIO_PORT, MESHZERO_STATE_DIR\n");
 }
 
@@ -1666,6 +1674,8 @@ int main(int argc, char** argv)
     std::string radio_cmd;
     std::string socket_path;
     bool tcp_requested = false;
+    bool doctor = false;
+    bool isolated_radio = false;
 
     int i = 1;
     if (i < argc && argv[i][0] != '-') {
@@ -1737,8 +1747,8 @@ int main(int argc, char** argv)
             }
             return 0;
         }
-        if (cmd == "doctor") return hw_doctor(radio_port);
-        if (cmd != "serve") {
+        doctor = cmd == "doctor";
+        if (!doctor && cmd != "serve") {
             usage();
             return 2;
         }
@@ -1761,6 +1771,8 @@ int main(int argc, char** argv)
             radio_cmd = next();
         } else if (a == "--radio-port") {
             radio_port = atoi(next());
+        } else if (a == "--isolated-radio") {
+            isolated_radio = true;
         } else if (a == "-v") {
             g_verbose = 1;
         } else {
@@ -1770,6 +1782,9 @@ int main(int argc, char** argv)
     }
 
     if (!tcp_requested && socket_path.empty()) socket_path = "/run/meshzero/api.sock";
+
+    if (doctor) return hw_doctor(socket_path, static_cast<uint16_t>(listen_port));
+    if (isolated_radio && socket_path.empty()) return 2;
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -1783,11 +1798,22 @@ int main(int argc, char** argv)
     }
     migrate_background();
 
-    Proxy proxy(radio_host, static_cast<uint16_t>(radio_port), bind_addr, static_cast<uint16_t>(listen_port), socket_path);
+    Proxy proxy(radio_host, static_cast<uint16_t>(radio_port), bind_addr, static_cast<uint16_t>(listen_port), socket_path, isolated_radio);
     proxy.set_network_access(read_network_access());
     proxy.set_radio_command(radio_cmd);
     proxy.load_bluetooth();
     if (!proxy.start_listening()) return 1;
+    if (isolated_radio) {
+#if MESHZERO_BLUETOOTH
+        if (sd_notify(1, "READY=1") <= 0) {
+            logf("cannot report service readiness to systemd");
+            return 1;
+        }
+#else
+        logf("service readiness requires libsystemd");
+        return 1;
+#endif
+    }
     proxy.run();
     proxy.shutdown();
     return 0;

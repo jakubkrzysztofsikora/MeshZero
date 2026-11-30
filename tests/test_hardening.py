@@ -99,5 +99,36 @@ def exercise(daemon, unix):
     return 0
 
 
+def check_readiness(daemon):
+    with tempfile.TemporaryDirectory(prefix="mz-ready-") as directory:
+        api_path = str(Path(directory) / "api.sock")
+        notify_path = str(Path(directory) / "notify.sock")
+        try:
+            notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EPERM, errno.EAFNOSUPPORT):
+                print(f"Unix notification socket unavailable: {error}")
+                return 77
+            raise
+        with notify, listener() as radio:
+            notify.bind(notify_path)
+            notify.settimeout(5)
+            args = [daemon, "serve", "--socket", api_path, "--isolated-radio",
+                    "--radio-port", str(radio.getsockname()[1])]
+            env = dict(os.environ, MESHZERO_STATE_DIR=directory, NOTIFY_SOCKET=notify_path)
+            with subprocess.Popen(args, env=env) as proxy:
+                try:
+                    assert notify.recv(1024) == b"READY=1"
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as app:
+                        app.connect(api_path)
+                finally:
+                    proxy.terminate()
+                    proxy.wait(timeout=5)
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(exercise(sys.argv[1], unix="--unix" in sys.argv[2:]))
+    daemon = sys.argv[1]
+    if "--ready" in sys.argv[2:]:
+        sys.exit(check_readiness(daemon))
+    sys.exit(exercise(daemon, unix="--unix" in sys.argv[2:]))

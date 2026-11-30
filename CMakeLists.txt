@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 cmake_minimum_required(VERSION 3.22)
 project(meshzero VERSION 0.3.0 LANGUAGES C CXX)
+set(MESHZERO_BUILD_VERSION "${PROJECT_VERSION}+hardening.3")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -115,7 +116,7 @@ if(MESHZERO_BUILD_UI)
     target_compile_options(meshzero PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
     set(MESHZERO_FONT_SOURCE_DIR "${lvgl_src_SOURCE_DIR}/scripts/built_in_font")
     target_compile_definitions(meshzero PRIVATE
-        MESHZERO_VERSION="${PROJECT_VERSION}"
+        MESHZERO_VERSION="${MESHZERO_BUILD_VERSION}"
         MESHZERO_DEV_FONT_DIR="${MESHZERO_FONT_SOURCE_DIR}"
         MESHZERO_DEV_EMOJI_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts")
 
@@ -141,6 +142,14 @@ if(MESHZERO_BUILD_TESTS)
         add_test(NAME service_namespace_guard COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_service_start.py"
             "${CMAKE_CURRENT_SOURCE_DIR}/packaging/service-start")
+        execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import yaml"
+            RESULT_VARIABLE _mz_no_yaml OUTPUT_QUIET ERROR_QUIET)
+        if(_mz_no_yaml EQUAL 0)
+            add_test(NAME radio_mac_retry COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_service_start.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/packaging/service-start"
+                "${CMAKE_CURRENT_SOURCE_DIR}/packaging/radio-start")
+        endif()
         execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import meshtastic"
             RESULT_VARIABLE _mz_no_meshtastic OUTPUT_QUIET ERROR_QUIET)
         if(_mz_no_meshtastic EQUAL 0)
@@ -151,6 +160,11 @@ if(MESHZERO_BUILD_TESTS)
             add_test(NAME hardening_unix COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hardening.py" "$<TARGET_FILE:meshzerod>" --unix)
             set_tests_properties(hardening_unix PROPERTIES SKIP_RETURN_CODE 77)
+            if(MESHZERO_SDBUS_INCLUDE AND MESHZERO_SDBUS_LIBRARY)
+                add_test(NAME service_readiness COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_hardening.py" "$<TARGET_FILE:meshzerod>" --ready)
+                set_tests_properties(service_readiness PROPERTIES SKIP_RETURN_CODE 77)
+            endif()
         else()
             message(STATUS "Python package 'meshtastic' not found; skipping the proxy end-to-end test")
         endif()

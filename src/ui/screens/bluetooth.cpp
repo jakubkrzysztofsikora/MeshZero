@@ -43,8 +43,8 @@ public:
             row("Status", mesh.network_conn > 0 ? std::to_string(mesh.network_conn) + " connected" : "nothing connected",
                 false);
         } else if (mode == Mesh::kAppBluetooth) {
-            if (mesh.network_available) pairing_row_ = static_cast<int>(items.size());
-            row("Pairing", mesh.bluetooth_pin == 0 ? "no PIN" : "code on this screen", mesh.network_available);
+            if (!mesh.bluetooth_pin_required) pairing_row_ = static_cast<int>(items.size());
+            row("Pairing", mesh.bluetooth_pin == 0 ? "no PIN" : "code on this screen", !mesh.bluetooth_pin_required);
             row("Name", mesh.bluetooth_name.empty() ? "-" : mesh.bluetooth_name, false);
             std::string status = mesh.bluetooth_why.empty() ? "starting" : "not working";
             if (mesh.bluetooth_conn > 0) {

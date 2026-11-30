@@ -542,6 +542,10 @@ void Mesh::on_packet(const meshtastic_MeshPacket& p)
             network_access = text.back() == '1' ? 1 : 0;
         } else if (text.rfind("mz:netavailable=", 0) == 0) {
             network_available = text.back() == '1';
+        } else if (text == "mz:btpinrequired=0" || text == "mz:btpinrequired=1") {
+            bluetooth_pin_required = text.back() == '1';
+        } else if (text == "mz:directmqtt=0" || text == "mz:directmqtt=1") {
+            direct_mqtt_available = text.back() == '1';
         } else if (text == "mz:bg=1" || text == "mz:bg=0") {
             background = text.back() == '1' ? 1 : 0;
         } else if (text == "mz:bgask=1" || text == "mz:bgask=0") {

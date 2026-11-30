@@ -1923,11 +1923,11 @@ public:
                   : "Pair a phone over Bluetooth. Remote TCP clients use an authenticated SSH tunnel.",
               [a]() { a->push(make_app_connection(*a)); });
         header("Modules");
-        entry("MQTT", mesh.network_available ? (mesh.modules.mqtt.enabled ? "on" : "off") : "isolated",
-              mesh.network_available ? "Connects the radio to a broker for online channels and map reports."
+        entry("MQTT", mesh.direct_mqtt_available ? (mesh.modules.mqtt.enabled ? "on" : "off") : "isolated",
+              mesh.direct_mqtt_available ? "Connects the radio to a broker for online channels and map reports."
                                      : "The packaged radio cannot connect directly to external MQTT brokers.",
               [a]() {
-                  if (a->mesh.network_available) {
+                  if (a->mesh.direct_mqtt_available) {
                       a->push(page_mqtt(*a));
                   } else {
                       a->push(make_text_view(*a, "MQTT",

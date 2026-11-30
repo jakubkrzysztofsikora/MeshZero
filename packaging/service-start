@@ -3,7 +3,7 @@
 set -eu
 
 case "${LISTEN_PID:-}:${LISTEN_FDS:-}:${LISTEN_FDNAMES:-}" in
-    "$$:1:host-netns"|"$$:2:host-netns:host-wlan-mac") ;;
+    "$$:2:host-netns:host-net") ;;
     *)
         echo "meshzero: missing the systemd host network namespace descriptor" >&2
         exit 1
@@ -15,11 +15,10 @@ if [ ! -e /proc/self/fd/3 ] || [ ! -e /proc/self/ns/net ] ||
     exit 1
 fi
 
-unset MESHZERO_HOST_WLAN_MAC
-if [ "$LISTEN_FDS" = 2 ]; then
-    IFS= read -r MESHZERO_HOST_WLAN_MAC <&4 || exit 1
-    export MESHZERO_HOST_WLAN_MAC
+if [ ! -d /proc/self/fd/4 ]; then
+    echo "meshzero: missing host network interface directory" >&2
+    exit 1
 fi
 unset LISTEN_PID LISTEN_FDS LISTEN_FDNAMES
 exec /usr/bin/meshzerod serve --socket /run/meshzero/api.sock --radio-host 127.0.0.1 --radio-port 4404 \
-    --radio /usr/lib/meshzero/radio-start 3<&- 4<&-
+    --radio /usr/lib/meshzero/radio-start --isolated-radio 3<&-

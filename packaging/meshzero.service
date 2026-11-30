@@ -6,7 +6,9 @@ After=network.target
 Conflicts=meshtasticd.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=20s
 User=meshzero
 Group=meshzero
 # Message history, plus the radio's node database and keys in radio/.
@@ -19,7 +21,7 @@ EnvironmentFile=-/etc/meshzero/meshzero.conf
 # Serves the API and runs the radio daemon while a LoRa cap is attached and
 # the radio is needed.
 OpenFile=/proc/1/ns/net:host-netns:read-only
-OpenFile=/sys/class/net/wlan0/address:host-wlan-mac:read-only,graceful
+OpenFile=/sys/class/net:host-net:read-only
 ExecStart=/usr/lib/meshzero/service-start
 ExecStopPost=-/usr/bin/meshzerod hw off
 Restart=always

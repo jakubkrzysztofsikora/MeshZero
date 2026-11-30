@@ -166,6 +166,11 @@ def main():
             assert client.localNode.localConfig.lora.hop_limit == 3
         print("ok: two simultaneous clients received the full configuration")
 
+        doctor_args = [daemon, "doctor", "--listen", "127.0.0.1", "--port", str(API_PORT)]
+        doctor = subprocess.run(doctor_args, capture_output=True, text=True, timeout=12)
+        assert "[ ok ] MeshZero app API" in doctor.stdout, doctor.stdout
+        assert "[ ok ] Radio configuration" in doctor.stdout, doctor.stdout
+
         # The phone apps fetch the configuration and the nodes in two rounds.
         # The second must not start with my_info, or they begin again.
         kinds, _ = handshake(69420)
@@ -278,6 +283,12 @@ def main():
         a.sendText("still here")
         wait_for(lambda: any(i is c and p["decoded"]["text"] == "still here" for i, p in received), what="echo after a client left")
         print("ok: remaining clients keep working after one disconnects")
+        radio.terminate()
+        radio.wait(timeout=5)
+        doctor = subprocess.run(doctor_args, capture_output=True, text=True, timeout=12)
+        assert "[ ok ] MeshZero app API" in doctor.stdout, doctor.stdout
+        assert "[FAIL] Radio configuration" in doctor.stdout, doctor.stdout
+        print("ok: doctor distinguishes the running proxy from an unavailable radio")
         print("all proxy tests passed")
         return 0
     finally:

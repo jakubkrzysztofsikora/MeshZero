@@ -74,7 +74,7 @@ sudo apt install ./meshzero_<version>_arm64.deb
 Install the dependencies first:
 
 ```sh
-sudo apt install adduser systemd libgpiod3 libi2c0 libinput10 liborcania2.3 libsdl2-2.0-0 libssl3t64 libsystemd0 libulfius2.7t64 libusb-1.0-0 libuv1t64 libx11-6 libxkbcommon0 libyaml-cpp0.8
+sudo apt install adduser python3 python3-yaml systemd libgpiod3 libi2c0 libinput10 liborcania2.3 libsdl2-2.0-0 libssl3t64 libsystemd0 libulfius2.7t64 libusb-1.0-0 libuv1t64 libx11-6 libxkbcommon0 libyaml-cpp0.8
 ```
 
 then install:
@@ -147,9 +147,9 @@ meshtastic --host 127.0.0.1 --info
 The SSH account must belong to the `meshzero` group. The address can be the
 Cardputer's Tailscale address. The service keeps TCP 4404 in a private
 network namespace and refuses to start if it shares the host namespace.
-On the stock image it preserves the radio identity from `wlan0`. If your
-radio used a different interface, set `MESHZERO_RADIO_MAC` to the original
-MAC in `/etc/meshzero/meshzero.conf` before restarting.
+It reads the configured interface's host MAC on every radio start attempt,
+including when the interface appears after the service. Set
+`MESHZERO_RADIO_MAC` in `/etc/meshzero/meshzero.conf` to override that identity.
 
 The built-in MQTT client cannot reach external brokers. A compatible phone
 can provide its own MQTT proxy. File transfer through MeshZero is disabled.

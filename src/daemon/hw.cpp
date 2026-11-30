@@ -6,13 +6,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fstream>
 #include <string>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <linux/i2c-dev.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -21,6 +21,8 @@
 #include <linux/spi/spidev.h>
 
 #include "common/history.h"
+#include "common/proto.h"
+#include "common/util.h"
 
 namespace mz {
 namespace {
@@ -310,7 +312,37 @@ int hw_status()
     return driven ? 0 : 1;
 }
 
-int hw_doctor(int radio_port)
+static bool radio_responds(int fd)
+{
+    constexpr uint32_t nonce = 0x4d5a;
+    meshtastic_ToRadio request = meshtastic_ToRadio_init_zero;
+    request.which_payload_variant = meshtastic_ToRadio_want_config_id_tag;
+    request.want_config_id = nonce;
+    const std::string frame = frame_wrap(pb_encode_msg(meshtastic_ToRadio_fields, request));
+    if (send(fd, frame.data(), frame.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(frame.size())) return false;
+
+    FrameParser parser;
+    bool ready = false;
+    const auto deadline = now_ms() + 8000;
+    while (now_ms() < deadline && !ready) {
+        pollfd input{fd, POLLIN, 0};
+        const int result = poll(&input, 1, 250);
+        if (result < 0 && errno != EINTR) break;
+        if (result <= 0) continue;
+        uint8_t bytes[2048];
+        const ssize_t n = recv(fd, bytes, sizeof(bytes), MSG_DONTWAIT);
+        if (n <= 0) break;
+        parser.feed(bytes, static_cast<size_t>(n), [&ready](const std::string& payload) {
+            meshtastic_FromRadio reply = meshtastic_FromRadio_init_zero;
+            if (pb_decode_msg(meshtastic_FromRadio_fields, payload, reply) &&
+                reply.which_payload_variant == meshtastic_FromRadio_config_complete_id_tag &&
+                reply.config_complete_id == nonce) ready = true;
+        });
+    }
+    return ready;
+}
+
+int hw_doctor(const std::string& socket_path, uint16_t api_port)
 {
     int problems     = 0;
     const auto check = [&problems](bool ok, const char* what, const std::string& hint) {
@@ -335,30 +367,40 @@ int hw_doctor(int radio_port)
     device(env_or("MESHZERO_GPS_DEV", "/dev/ttyS0"), R_OK | W_OK, "GNSS serial port",
            "enable the UART (enable_uart=1) and remove the serial console", "dialout");
     device(rail_path(), W_OK, "5V rail control for the cap", "the ext_5v_out control is not present on this image", "gpio");
-    const std::string api = "/run/meshzero/api.sock";
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    memcpy(addr.sun_path, api.c_str(), api.size() + 1);
-    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    const bool api_open = fd >= 0 && connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+    const int family = socket_path.empty() ? AF_INET : AF_UNIX;
+    const int fd = socket(family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    bool api_open = false;
+    if (fd >= 0) {
+        const timeval timeout{2, 0};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        if (family == AF_INET) {
+            sockaddr_in addr{};
+            addr.sin_family = AF_INET;
+            addr.sin_port = htons(api_port);
+            addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            api_open = connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+        } else {
+            sockaddr_un addr{};
+            addr.sun_family = AF_UNIX;
+            if (socket_path.size() < sizeof(addr.sun_path)) {
+                memcpy(addr.sun_path, socket_path.c_str(), socket_path.size() + 1);
+                api_open = connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+            }
+        }
+    }
+    const bool radio_ready = api_open && radio_responds(fd);
     if (fd >= 0) close(fd);
-
-    std::ifstream status(history_dir() + "/radio-status");
-    std::string radio_status;
-    std::getline(status, radio_status);
     const int cap = hw_status();
     if (cap == 2) {
         // No expander. Expected for the older cap model, so look for the radio instead.
-        const bool found = (api_open && radio_status == "ok") || hw_cap_check(radio_port) == Cap::Legacy;
+        const bool found = radio_ready || (!api_open && hw_cap_probe(true) == Cap::Legacy);
         check(found, found ? "LoRa cap (older model, No RF Switch)" : "LoRa cap",
             "power off, attach the cap, and power on");
     } else {
         check(cap == 0, "LoRa cap antenna switch", "power off, attach the cap, and power on");
     }
-    check(api_open, "MeshZero service socket", "check the meshzero service and this account's group membership");
-    if (api_open) {
-        printf("[info] Radio state: %s\n", radio_status.empty() ? "not reported yet" : radio_status.c_str());
-    }
+    check(api_open, "MeshZero app API", "check the selected transport, service and account permissions");
+    check(radio_ready, "Radio configuration", "connect the LoRa cap and check the meshzero service log");
     printf("%s\n", problems == 0 ? "All checks passed." : "Some checks failed; see above.");
     return problems == 0 ? 0 : 1;
 }

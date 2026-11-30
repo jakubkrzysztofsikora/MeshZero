@@ -1,28 +1,64 @@
-#!/bin/sh
-# Starts the radio daemon for MeshZero.
-set -eu
-BIN=/usr/lib/meshzero/meshtasticd
-if [ "${MESHZERO_USE_SYSTEM_MESHTASTICD:-0}" = "1" ] && [ -x /usr/bin/meshtasticd ]; then
-    BIN=/usr/bin/meshtasticd
-fi
-config=/etc/meshzero/radio.yaml
-mac=${MESHZERO_RADIO_MAC:-}
-if [ -z "$mac" ] && grep -Eq "^[[:space:]]*MACAddressSource:[[:space:]]*['\"]?wlan0['\"]?([[:space:]]*(#.*)?)$" "$config"; then
-    mac=${MESHZERO_HOST_WLAN_MAC:-}
-    if [ -z "$mac" ]; then
-        echo "meshzero: wlan0 identity unavailable; set MESHZERO_RADIO_MAC to the original radio MAC" >&2
-        exit 1
-    fi
-fi
-set -- -p 4404 -d /var/lib/meshzero/radio -c "$config"
-if [ -n "$mac" ]; then
-    if ! printf '%s\n' "$mac" | grep -Eq '^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$|^[[:xdigit:]]{12}$'; then
-        echo "meshzero: invalid radio MAC" >&2
-        exit 1
-    fi
-    set -- "$@" -h "$mac"
-fi
-mkdir -p -m 0700 /var/lib/meshzero/radio
-# Upstream logs broker credentials at info level. An existing conffile or a
-# system-installed backend may enable those messages, so drop its console output.
-exec "$BIN" "$@" >/dev/null 2>&1
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-3.0-only
+import os
+import re
+import sys
+
+import yaml
+
+
+def radio_mac(config, host_net):
+    override = os.environ.get("MESHZERO_RADIO_MAC")
+    if override:
+        mac = override
+    else:
+        with open(config, encoding="utf-8") as source:
+            general = (yaml.safe_load(source) or {}).get("General") or {}
+        if not isinstance(general, dict):
+            raise ValueError("General must be a YAML mapping")
+        if general.get("MACAddress"):
+            return None
+        interface = general.get("MACAddressSource")
+        if not interface:
+            return None
+        if not isinstance(interface, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", interface) or interface in (".", ".."):
+            raise ValueError("invalid MACAddressSource interface")
+        try:
+            address = os.open(f"{interface}/address", os.O_RDONLY | os.O_CLOEXEC, dir_fd=host_net)
+        except OSError as error:
+            raise ValueError(f"radio MAC unavailable on {interface}, will retry") from error
+        with os.fdopen(address, encoding="ascii") as mac_file:
+            mac = mac_file.readline().strip()
+    if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}", mac):
+        raise ValueError("invalid radio MAC")
+    return mac
+
+
+def main():
+    config = "/etc/meshzero/radio.yaml"
+    host_net = 4
+    try:
+        os.set_inheritable(host_net, False)
+        mac = radio_mac(config, host_net)
+        os.close(host_net)
+        state = "/var/lib/meshzero/radio"
+        os.makedirs(state, mode=0o700, exist_ok=True)
+        binary = "/usr/lib/meshzero/meshtasticd"
+        if os.environ.get("MESHZERO_USE_SYSTEM_MESHTASTICD") == "1" and os.access("/usr/bin/meshtasticd", os.X_OK):
+            binary = "/usr/bin/meshtasticd"
+        args = [binary, "-p", "4404", "-d", state, "-c", config]
+        if mac:
+            args.extend(("-h", mac))
+    except (OSError, ValueError, AttributeError, yaml.YAMLError) as error:
+        print(f"meshzero: {error}", file=sys.stderr)
+        return 1
+
+    # The upstream daemon can log broker credentials even if it cannot connect.
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
+        os.execv(binary, args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -197,6 +197,8 @@ public:
     // Whether other devices on the network may use the API: -1 unknown, 0, 1.
     int network_access = -1;
     bool network_available = true;  // for older daemons
+    bool bluetooth_pin_required = false;
+    bool direct_mqtt_available = true;
     // Whether the radio keeps running with the app closed: -1 unknown, 0, 1.
     int background = -1;
     void set_background(bool on);

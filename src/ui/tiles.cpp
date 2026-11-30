@@ -65,9 +65,9 @@ uint64_t key_of(int layer, int z, int x, int y)
            static_cast<uint64_t>(y);
 }
 
-std::string path_of(int layer, int z, int x, int y, bool downloaded = false)
+std::string path_of(const std::string& root, int layer, int z, int x, int y)
 {
-    return dir() + (downloaded ? "/downloads/" : "/") + kLayers[layer].id + "/" + std::to_string(z) + "/" + std::to_string(x) + "/" +
+    return root + "/" + kLayers[layer].id + "/" + std::to_string(z) + "/" + std::to_string(x) + "/" +
            std::to_string(y) + kLayers[layer].ext;
 }
 
@@ -348,7 +348,7 @@ void worker()
                                          "MeshZero/" MESHZERO_VERSION " (+https://github.com/s0liton/MeshZero)"};
         std::vector<std::string> paths;
         for (const Request& r : batch) {
-            const std::string path = path_of(r.layer, r.z, r.x, r.y, true);
+            const std::string path = path_of(dir() + "/downloads", r.layer, r.z, r.x, r.y);
             make_dirs(path.substr(0, path.rfind('/')));
             paths.push_back(path);
             args.push_back("-o");
@@ -398,13 +398,15 @@ void worker()
     }
 }
 
-void request(int layer, int z, int x, int y)
+void request(int layer, int z, int x, int y, uint64_t retry_delay)
 {
     const uint64_t key = key_of(layer, z, x, y);
     std::lock_guard<std::mutex> lock(g_mutex);
     load_locked();
     if (!g_downloads || g_wanted.count(key)) return;
-    if (const auto it = g_failed.find(key); it != g_failed.end() && now_ms() < it->second) return;
+    const uint64_t now = now_ms();
+    if (retry_delay) g_failed.try_emplace(key, now + retry_delay);
+    if (const auto it = g_failed.find(key); it != g_failed.end() && now < it->second) return;
     g_wanted.insert(key);
     g_queue.push_front({key, layer, z, x, y});
     while (g_queue.size() > kQueueMax) {
@@ -441,10 +443,11 @@ const uint16_t* get(int layer, int zoom, int x, int y, bool want)
     Decoded d;
     d.key = key;
     std::vector<uint8_t> data;
-    if (!read_file(path_of(layer, zoom, x, y), data) || !decode(data, d.px)) {
+    if (!read_file(path_of(dir(), layer, zoom, x, y), data) || !decode(data, d.px)) {
         data.clear();
-        if (!read_file(path_of(layer, zoom, x, y, true), data) || !decode(data, d.px)) {
-            if (want) request(layer, zoom, x, y);
+        const bool downloaded = read_file(path_of(dir() + "/downloads", layer, zoom, x, y), data);
+        if (!downloaded || !decode(data, d.px)) {
+            if (want) request(layer, zoom, x, y, downloaded ? kRetryMs : 0);
             return nullptr;
         }
     }

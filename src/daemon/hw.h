@@ -2,6 +2,9 @@
 // Power and antenna-switch control for the Cap LoRa-1262 on a CardputerZero.
 #pragma once
 
+#include <cstdint>
+#include <string>
+
 namespace mz {
 
 // Turns the cap's 5 V rail on/off and drives the RF switch enable (P0 of the
@@ -27,6 +30,6 @@ const char* hw_cap_name(Cap cap);
 int hw_status();
 
 // Checks devices, services and ports. Returns a process exit code.
-int hw_doctor(int radio_port);
+int hw_doctor(const std::string& socket_path, uint16_t api_port);
 
 }  // namespace mz

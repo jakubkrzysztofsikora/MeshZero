@@ -155,24 +155,32 @@ void play(Kind kind)
 
     const std::string path = file_of(kind);
     if (path.empty()) return;
+    const int audio = open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (audio < 0) return;
     const std::string cmd = custom ? std::string(custom) + " \"$1\"" : kPlayers;
 
     const pid_t pid = fork();
-    if (pid < 0) return;
+    if (pid < 0) {
+        close(audio);
+        return;
+    }
     if (pid == 0) {
         // Its own process group, so that stopping it takes the player along.
         setpgid(0, 0);
+        // Hold the audio open even if the app unlinks its temporary files.
+        if (dup2(audio, 3) < 0 || fcntl(3, F_SETFD, 0) < 0) _exit(127);
         const int null = open("/dev/null", O_RDWR);
         if (null >= 0) {
             dup2(null, 0);
             dup2(null, 1);
             dup2(null, 2);
         }
-        for (int fd = 3; fd < 256; ++fd) close(fd);
+        for (int fd = 4; fd < 256; ++fd) close(fd);
         signal(SIGPIPE, SIG_DFL);
-        execl("/bin/sh", "sh", "-c", cmd.c_str(), "sh", path.c_str(), static_cast<char*>(nullptr));
+        execl("/bin/sh", "sh", "-c", cmd.c_str(), "sh", "/proc/self/fd/3", static_cast<char*>(nullptr));
         _exit(127);
     }
+    close(audio);
     setpgid(pid, pid);
     g_last_ms = now;
     g_player  = pid;

@@ -147,33 +147,6 @@ bool contains_nocase(const std::string& text, const std::string& needle)
     return false;
 }
 
-int version_compare(const std::string& a, const std::string& b)
-{
-    if (a.empty() || b.empty()) return a.empty() == b.empty() ? 0 : a.empty() ? -1 : 1;
-    const std::vector<std::string> pa = split(a, '.'), pb = split(b, '.');
-    for (size_t i = 0; i < pa.size() || i < pb.size(); ++i) {
-        const unsigned long x = i < pa.size() ? strtoul(pa[i].c_str(), nullptr, 10) : 0;
-        const unsigned long y = i < pb.size() ? strtoul(pb[i].c_str(), nullptr, 10) : 0;
-        if (x != y) return x < y ? -1 : 1;
-    }
-    return 0;
-}
-
-std::string release_version(const std::string& json)
-{
-    const size_t key = json.find("\"tag_name\"");
-    if (key == std::string::npos) return {};
-    const size_t open = json.find('"', json.find(':', key) == std::string::npos ? key : json.find(':', key));
-    if (open == std::string::npos) return {};
-    const size_t close = json.find('"', open + 1);
-    if (close == std::string::npos) return {};
-    std::string tag = json.substr(open + 1, close - open - 1);
-    if (!tag.empty() && (tag[0] == 'v' || tag[0] == 'V')) tag.erase(0, 1);
-    // Shown on screen and kept in a file: digits and dots only.
-    if (tag.empty() || tag.size() > 20 || tag.find_first_not_of("0123456789.") != std::string::npos) return {};
-    return tag;
-}
-
 std::string user_state_dir()
 {
     std::string base;
